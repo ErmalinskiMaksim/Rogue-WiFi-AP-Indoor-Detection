@@ -1,0 +1,3 @@
+dependencies:
+  espressif/mdns: '*'
+  espressif/esp_csi_gain_ctrl: "*"   
