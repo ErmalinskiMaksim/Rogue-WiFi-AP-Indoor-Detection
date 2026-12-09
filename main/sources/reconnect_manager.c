@@ -17,7 +17,7 @@ static uint32_t calculate_backoff_delay(const reconnect_t *r)
 void reconnect_init(reconnect_t *r, uint32_t initial_delay_ms,
                     uint32_t max_delay_ms, uint8_t max_attempts) 
 {
-    r->initial_delay_ms = min(initial_delay_ms, max_delay_ms);
+    r->initial_delay_ms = MIN(initial_delay_ms, max_delay_ms);
     r->max_delay_ms = max_delay_ms;
     r->max_attempts = max_attempts;
     r->attempts = 0;
@@ -39,7 +39,7 @@ void reconnect_reset(reconnect_t *r)
 
 bool reconnect_ready(reconnect_t *r)
 {
-    return reconnect_active()
+    return reconnect_active(r)
         && ((int32_t)(xTaskGetTickCount() - r->next_attempt) >= 0);
 }
 
@@ -55,7 +55,7 @@ bool reconnect_active(reconnect_t *r)
 
 void reconnect_failure(reconnect_t *r)
 {
-    if (!reconnect_active()) return;
+    if (!reconnect_active(r)) return;
 
     r->attempts++;
     if (reconnect_exhausted(r)) {

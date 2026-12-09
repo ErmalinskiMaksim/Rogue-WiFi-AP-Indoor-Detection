@@ -1,7 +1,7 @@
 #include "common.h"
 
-#include "esp_event.h"
 #include "esp_wifi.h"
+#include "esp_mac.h"
 #include "mdns.h"
 #include "lwip/sockets.h"   
 #include <sys/socket.h>
@@ -10,19 +10,26 @@
 #include "esp_tls.h"
 #include "esp_tls_errors.h"
 
-//#include "ble_manager.h"
 #include "conn_coordinator.h"
 #include "reconnect_manager.h"
 #include "application_layer.h"
+
+
+/* Connection coordinator settings */
+#define CONN_EVT_QUEUE_LENGTH 16
+#define CONN_TASK_STACK_SIZE  6144
+#define CONN_TASK_PRIORITY    5
 
 /* DNS settings */
 #define MAX_DNS_RECORDS_TO_QUERY 5
 
 /* TCP/TLS settings */
 #define TCP_PORT 6767
-#define MAX_TLS_CONNECT_TIMEOUT_MS      5000
-#define MAX_TLS_RX_PACKETS_PER_ITERATION 4
-#define MAX_TLS_TX_PACKETS_PER_ITERATION 12
+#define MAX_TLS_CONNECT_TIMEOUT_MS          5000
+#define MAX_TLS_RX_PACKETS_PER_ITERATION    4
+#define MAX_TLS_TX_PACKETS_PER_ITERATION    12
+#define TLS_MAX_RX_BUFFER_SIZE              128
+#define TLS_RX_BUFFER_SIZE      (2 * (APP_FRAME_HEADER_SIZE + TLS_MAX_RX_BUFFER_SIZE))
 
 /* Reconnect manager settings */
 #define MAX_WIFI_RECONNECT_BACKOFF_MS   32000
@@ -111,6 +118,12 @@ typedef struct {
     tls_io_wait_t wait; /* TLS layer */
 } tls_rx_state_t;
 
+/* TLS RX stream state */
+typedef struct {
+    uint8_t data[TLS_RX_BUFFER_SIZE];
+    size_t used;
+} tls_rx_stream_t;
+
 /* Complete TLS session state */
 typedef struct {
     tcp_station_endpoint_t ep;
@@ -121,6 +134,7 @@ typedef struct {
     tls_io_pending_t io_op_pending;
     tls_rx_state_t rx_state;
     tls_tx_state_t tx_state;
+    tls_rx_stream_t rx_stream;
 } tls_session_t;
 
 /* Reconnect manager related */
@@ -154,19 +168,21 @@ typedef struct {
     app_session_status_t status;
 } app_session_t;
 
-/* Connection command queues */
-
-/* WiFi provisioning queue comming from BLE */
-QueueHandle_t conn_provisioning_queue;
-
 /* External event queue */
-QueueHandle_t conn_evt_queue;
+static QueueHandle_t conn_evt_queue;
 
 /* Connection coordinator state */
 static conn_state_t conn_status = WAITING_FOR_WIFI_CREDS_STATUS;
 
 /* Reconnect manager state */
 static connection_retries_t conn_reconnect;
+
+/* WiFi credentials */
+extern const uint8_t wifi_credentials_start[]
+    asm("_binary_wifi_creds_start");
+
+extern const uint8_t wifi_credentials_end[]
+    asm("_binary_wifi_creds_end");
 
 /* DNS session state */
 static dns_session_t dns_session = { .started = false, };
@@ -180,40 +196,40 @@ static tls_session_t tls_session = {
     .io_op_pending = TLS_IO_NONE_PENDING,
     .rx_state = { .wait = TLS_IO_WAIT_NONE, },
     .tx_state = { .wait = TLS_IO_WAIT_NONE, },
+    .rx_stream = { .used = 0, .data = {0}, },
 };
 
 /* CA certificate */
 extern const uint8_t ca_crt_start[]
-    asm("_binary_certs_ca_crt_start");
+    asm("_binary_ca_crt_start");
 extern const uint8_t ca_crt_end[]
-    asm("_binary_certs_ca_crt_end");
+    asm("_binary_ca_crt_end");
 
 /* Anchor certificate */
 extern const uint8_t anchor_crt_start[]
-    asm("_binary_certs_anchor_crt_start");
+    asm("_binary_anchor_crt_start");
 extern const uint8_t anchor_crt_end[]
-    asm("_binary_certs_anchor_crt_end");
+    asm("_binary_anchor_crt_end");
 
 /* Anchor private key */
 extern const uint8_t anchor_key_start[]
-    asm("_binary_certs_anchor_key_start");
+    asm("_binary_anchor_key_start");
 extern const uint8_t anchor_key_end[]
-    asm("_binary_certs_anchor_key_end");
+    asm("_binary_anchor_key_end");
 
 /* TLS persistent config */
 static esp_tls_cfg_t tls_cfg =  {
         /* Verifies the station */
         .cacert_buf = ca_crt_start,
-        .cacert_bytes = ca_crt_end - ca_crt_start,
+        .cacert_bytes = 0,
         /* Authenticates anchor to the station */
         .clientcert_buf = anchor_crt_start,
-        .clientcert_bytes = anchor_crt_end - anchor_crt_start,
+        .clientcert_bytes = 0,
         /* Anchor private key */
         .clientkey_buf = anchor_key_start,
-        .clientkey_bytes = anchor_key_end - anchor_key_start,
+        .clientkey_bytes = 0,
 
         .skip_common_name = false,
-        /* TODO maybe tune */
         .timeout_ms = 5000,
 };
 
@@ -223,8 +239,9 @@ static app_session_t app_session = {
 };
 
 /* Provisioning */
-static esp_err_t handle_provisioning_commands(conn_cmd_t *cmd);
-static esp_err_t make_wifi_config(conn_cmd_t *cmd, wifi_config_t *cfg);
+static esp_err_t wifi_clean_connect(void);
+static esp_err_t make_wifi_config(wifi_credentials_t *creds, wifi_config_t *cfg);
+static esp_err_t get_wifi_credentials(wifi_credentials_t* creds);
 
 /* Reconnecting logic */
 static void try_reconnect_wifi(reconnect_t *wifi);
@@ -247,6 +264,7 @@ static void shutdown_tls_session(void);
 static void run_tls_session(void);
 static void do_tls_rx(void);
 static void do_tls_tx(void);
+static esp_err_t process_rx_bytes(const uint8_t *data, size_t len);
 static void run_tls_session_connecting(void);
 static tls_connect_check_t check_tls_connect(void);
 static tls_socket_ready_t check_tls_socket_ready(tls_io_wait_t wait);
@@ -276,41 +294,75 @@ static void process_application_session_disconnect(void);
 static void process_application_session_lost(void);
 
 /* Initialization */
-void conn_init(void)
+esp_err_t conn_init(void)
 {
+    if (conn_evt_queue != NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    conn_evt_queue = xQueueCreate(
+        CONN_EVT_QUEUE_LENGTH,
+        sizeof(conn_evt_t));
+
+    if (conn_evt_queue == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    tls_cfg.cacert_bytes =
+        (size_t)(ca_crt_end - ca_crt_start);
+
+    tls_cfg.clientcert_bytes =
+        (size_t)(anchor_crt_end - anchor_crt_start);
+
+    tls_cfg.clientkey_bytes =
+        (size_t)(anchor_key_end - anchor_key_start);
+
     reconnect_init(&conn_reconnect.wifi, 1000,
-        MAX_WIFI_RECONNECT_BACKOFF_MS, MAX_WIFI_RECONNECT_ATTEMPTS);
+        MAX_WIFI_RECONNECT_BACKOFF_MS,
+        MAX_WIFI_RECONNECT_ATTEMPTS);
+
     reconnect_init(&conn_reconnect.dns, 1000,
-        MAX_DNS_RECONNECT_BACKOFF_MS, MAX_DNS_RECONNECT_ATTEMPTS);
+        MAX_DNS_RECONNECT_BACKOFF_MS,
+        MAX_DNS_RECONNECT_ATTEMPTS);
+
     reconnect_init(&conn_reconnect.tls, 1000,
-        MAX_TLS_RECONNECT_BACKOFF_MS, MAX_TLS_RECONNECT_ATTEMPTS);
+        MAX_TLS_RECONNECT_BACKOFF_MS,
+        MAX_TLS_RECONNECT_ATTEMPTS);
+
     reconnect_init(&conn_reconnect.app, 1000,
-        MAX_APP_RECONNECT_BACKOFF_MS, MAX_APP_RECONNECT_ATTEMPTS);
+        MAX_APP_RECONNECT_BACKOFF_MS,
+        MAX_APP_RECONNECT_ATTEMPTS);
+
+    BaseType_t task_ok = xTaskCreate(
+        conn_coordinate,
+        "conn_coord",
+        CONN_TASK_STACK_SIZE,
+        NULL,
+        CONN_TASK_PRIORITY,
+        NULL);
+
+    if (task_ok != pdPASS) {
+        vQueueDelete(conn_evt_queue);
+        conn_evt_queue = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
+    return wifi_clean_connect();
 }
 
 /* Main connection coordination task */
 void conn_coordinate (void *param)
 {
-    conn_cmd_t cmd;
     conn_evt_t evt;
 
-    // TODO adjust queue times
     while(1) {
         /* Processes external events */
         if (xQueueReceive(conn_evt_queue, &evt, pdMS_TO_TICKS(10))) {
             dispatch_events(evt);
         }
-        /* Processes messeges from BLE provisioning module.
-         * These commands should be extremely rare, so 
-         * draining a queue like this should not be an issue
-         * */
-        /*while (xQueueReceive(conn_provisioning_queue, &cmd, 0) == pdTRUE) {
-            if (handle_provisioning_commands(&cmd) != ESP_OK) {
-                provisioning_notify_status(conn_status);
-            }
-        }*/
 
-        if (conn_status == APPLICATION_SESSION_ACTIVE) {
+        if (conn_status == TLS_CONNECTED_STATUS
+            || conn_status == APPLICATION_LAYER_CONNECTED_STATUS) {
             application_poll();
         }
 
@@ -333,55 +385,130 @@ void conn_coordinate (void *param)
 
 esp_err_t conn_send_evt(conn_evt_t evt)
 {
-    if (xQueueSend(conn_evt_queue, &evt, 0) != pdTRUE)
-        return ESP_FAIL;
+    if (conn_evt_queue == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (evt < CONN_EVT_WIFI_CONNECTED ||
+        evt > CONN_EVT_APPLICATION_SESSION_DISCONNECTED) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (xQueueSend(conn_evt_queue, &evt, 0) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
     return ESP_OK;
 }
 
-/* Handles WiFi provisioning commands */
-static esp_err_t handle_provisioning_commands(conn_cmd_t *cmd)
+/* Handles connecting to WiFi usign a new config 
+ * with provisioned credentials
+ * */
+static esp_err_t wifi_clean_connect(void)
 {
-    switch(cmd->cmd) {
-        case CMD_CONN_WIFI_CONNECT:
-            if (conn_status != WAITING_FOR_WIFI_CREDS_STATUS)
-                return ESP_ERR_INVALID_STATE;
+    wifi_credentials_t creds;
+    wifi_config_t conf = {0};
 
-            wifi_config_t conf = {0};
-            esp_err_t err; 
+    // TODO implement
+    esp_err_t err = get_wifi_credentials(&creds);
+    if (err != ESP_OK)
+        return err;
 
-            err = make_wifi_config(cmd, &conf);
-            if (err != ESP_OK)
-                return err;
+    err = make_wifi_config(&creds, &conf);
+    if (err != ESP_OK)
+        return err;
 
-            err = esp_wifi_set_config(ESP_IF_WIFI_STA, &conf);
-            if (err != ESP_OK)
-                return err;
+    err = esp_wifi_set_config(WIFI_IF_STA, &conf);
+    if (err != ESP_OK)
+        return err;
 
-            err = esp_wifi_connect();
-            if (err != ESP_OK)
-                return err;
+    err = esp_wifi_connect();
+    if (err != ESP_OK)
+        return err;
 
-            conn_status = WIFI_CONNECTING_STATUS;
-            //provisioning_notify_status(conn_status);
-            return ESP_OK;
-
-        default:
-            return ESP_ERR_NOT_SUPPORTED;
-    }
+    conn_status = WIFI_CONNECTING_STATUS;
+    return ESP_OK;
 }
 
-static esp_err_t make_wifi_config(conn_cmd_t *cmd, wifi_config_t *cfg)
+/* Turns credentials into a wifi config */
+static esp_err_t make_wifi_config(wifi_credentials_t *creds, wifi_config_t *cfg)
 {
-    if (cmd->creds.ssid_len > sizeof(cmd->creds.ssid) - 1
-        || cmd->creds.pass_len > sizeof(cmd->creds.pass) - 1) {
-        return ESP_FAIL;
+    if (creds == NULL || cfg == NULL) {
+        return ESP_ERR_INVALID_ARG;
     }
 
-    memcpy(cfg->sta.ssid, cmd->creds.ssid, cmd->creds.ssid_len);
-    cfg->sta.ssid[cmd->creds.ssid_len] = '\0'; 
+    if (creds->ssid_len == 0 ||
+        creds->ssid_len > sizeof(cfg->sta.ssid) ||
+        creds->pass_len > sizeof(cfg->sta.password)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
 
-    memcpy(cfg->sta.password, cmd->creds.pass, cmd->creds.pass_len);
-    cfg->sta.password[cmd->creds.pass_len] = '\0';
+    memset(cfg, 0, sizeof(*cfg));
+
+    memcpy(cfg->sta.ssid, creds->ssid, creds->ssid_len);
+    memcpy(cfg->sta.password, creds->pass, creds->pass_len);
+
+    return ESP_OK;
+}
+
+/* Reads wifi credentials from memory */
+esp_err_t get_wifi_credentials(wifi_credentials_t *creds)
+{
+    if (creds == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    memset(creds, 0, sizeof(*creds));
+
+    const uint8_t *start = wifi_credentials_start;
+    const uint8_t *end = wifi_credentials_end;
+
+    if (end <= start) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    const uint8_t *newline = memchr(start, '\n', end - start);
+
+    if (newline == NULL) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    size_t ssid_len = (size_t)(newline - start);
+
+    /* Handle CRLF line endings. */
+    if (ssid_len > 0 && start[ssid_len - 1] == '\r') {
+        --ssid_len;
+    }
+
+    const uint8_t *pass_start = newline + 1;
+    size_t pass_len = (size_t)(end - pass_start);
+
+    /* Trim the optional final newline and CRLF. */
+    while (pass_len > 0 &&
+           (pass_start[pass_len - 1] == '\n' ||
+            pass_start[pass_len - 1] == '\r')) {
+        --pass_len;
+    }
+
+    if (ssid_len == 0 ||
+        ssid_len > sizeof(creds->ssid) - 1 ||
+        pass_len > sizeof(creds->pass) - 1) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    /* Reject embedded NULs and additional lines. */
+    if (memchr(start, '\0', ssid_len) != NULL ||
+        memchr(pass_start, '\0', pass_len) != NULL ||
+        memchr(pass_start, '\n', pass_len) != NULL ||
+        memchr(pass_start, '\r', pass_len) != NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    memcpy(creds->ssid, start, ssid_len);
+    memcpy(creds->pass, pass_start, pass_len);
+
+    creds->ssid_len = (uint8_t)ssid_len;
+    creds->pass_len = (uint8_t)pass_len;
 
     return ESP_OK;
 }
@@ -639,7 +766,7 @@ static void do_tls_rx(void)
     raw_network_data_t packet;
     for (int i = 0; i < MAX_TLS_RX_PACKETS_PER_ITERATION; ++i) {
 
-        int ret = esp_tls_conn_read(
+        ssize_t ret = esp_tls_conn_read(
             tls_session.tls,
             packet.data,
             sizeof(packet.data)
@@ -649,17 +776,11 @@ static void do_tls_rx(void)
             tls_session.rx_state.wait = TLS_IO_WAIT_NONE;
             tls_session.io_op_pending = TLS_IO_NONE_PENDING;
 
-            packet.len = ret;
-
-            /* Packets are expected both during ACTIVE and CONNECTING
-             * states 
-             * */
-            if (app_session.status != APPLICATION_SESSION_INACTIVE) {
-                if (application_process_rx_packets(&packet) != ESP_OK) {
-                    // TODO
-                }
+            if (process_rx_bytes(packet.data, ret) != ESP_OK) {
+                /* Invalid framing or application protocol error */
+                process_tls_disconnect();
+                return;
             }
-
             continue;
         }
 
@@ -678,6 +799,51 @@ static void do_tls_rx(void)
         process_tls_disconnect();
         return;
     }
+}
+
+static esp_err_t process_rx_bytes(const uint8_t *data, size_t len)
+{
+            /* Packets are expected both during ACTIVE and CONNECTING
+             * states 
+             * */
+    // if (app_session.status != APPLICATION_SESSION_INACTIVE) {
+    tls_rx_stream_t *s = &tls_session.rx_stream;
+
+    if (data == NULL || len > sizeof(s->data) - s->used) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    memcpy(s->data + s->used, data, len);
+    s->used += len;
+
+    while (s->used >= APP_FRAME_HEADER_SIZE) {
+        uint32_t frame_len = decode_frame_length(s->data);
+
+        if (frame_len == 0 || frame_len > APP_MAX_FRAME_SIZE) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        size_t total = APP_FRAME_HEADER_SIZE + (size_t)frame_len;
+
+        if (s->used < total) {
+            break;  
+        }
+
+        raw_network_data_t packet;
+        packet.len = (int)frame_len;
+        memcpy(packet.data, s->data + APP_FRAME_HEADER_SIZE,
+               frame_len);
+
+        esp_err_t err = application_process_rx_packets(&packet);
+        if (err != ESP_OK) {
+            return err;
+        }
+
+        s->used -= total;
+        memmove(s->data, s->data + total, s->used);
+    }
+
+    return ESP_OK;
 }
 
 /* Handles sending packets */
@@ -713,7 +879,7 @@ static void do_tls_tx(void)
             tls_session.tx_state.pending = true;
         }
 
-        int n = esp_tls_conn_write(
+        ssize_t n = esp_tls_conn_write(
             tls_session.tls,
             tls_session.tx_state.packet.data + tls_session.tx_state.offset,
             tls_session.tx_state.packet.len - tls_session.tx_state.offset
@@ -730,6 +896,9 @@ static void do_tls_tx(void)
 
             continue;
         }
+
+        if (n == 0)
+            return;
 
         if (n == ESP_TLS_ERR_SSL_WANT_READ) {
             tls_session.tx_state.wait = TLS_IO_WAIT_READ;
@@ -918,6 +1087,7 @@ static void shutdown_tls_session(void)
     tls_session.io_op_pending = TLS_IO_NONE_PENDING;
     tls_session.tx_state.pending = false;
     tls_session.tx_state.offset = 0;
+    tls_session.rx_stream.used = 0;
 }
 
 /* Initialise and start application layer session */
@@ -981,7 +1151,6 @@ static void process_wifi_connect(void)
         return;
 
     conn_status = WIFI_CONNECTED_STATUS;
-    //provisioning_notify_status(conn_status);
     reconnect_reset(&conn_reconnect.wifi);
 }
 
@@ -995,7 +1164,6 @@ static void process_wifi_disconnect(void)
             shutdown_application_layer_session();
             /* fallthrough */
         case TLS_CONNECTED_STATUS:
-            //enable_ble_provisioning();
             /* fallthrough */
         case TLS_CONNECTING_STATUS:
             shutdown_tls_session();
@@ -1003,7 +1171,6 @@ static void process_wifi_disconnect(void)
             /* fallthrough */
         case WIFI_CONNECTED_STATUS:
             conn_status = WIFI_CONNECTING_STATUS;
-            //provisioning_notify_status(conn_status);
             /* fallthrough */
         case WIFI_CONNECTING_STATUS:
             reconnect_start(&conn_reconnect.wifi);
@@ -1013,14 +1180,13 @@ static void process_wifi_disconnect(void)
     }
 }
 
-/* WiFi reconnection attempts have crossed the limit.
- * BLE must be reenacted to receive the new credentials..
+/* WiFi reconnection attempts have crossed the limit
  * */
 static void process_wifi_lost(void)
 {
     conn_status = WAITING_FOR_WIFI_CREDS_STATUS;
-    //restart_ble_provisisioning();
-    //provisioning_notify_status(conn_status);
+    wifi_clean_connect();
+    reconnect_reset(&conn_reconnect.wifi);
 }
 
 /* A received IP is good sign that the network is ready for TLS */
@@ -1028,7 +1194,6 @@ static void process_got_ip(void)
 {
     if (conn_status == WIFI_CONNECTED_STATUS) {
         conn_status = TLS_CONNECTING_STATUS;
-        //provisioning_notify_status(conn_status);
         reconnect_start(&conn_reconnect.dns);
     }
 }
@@ -1041,7 +1206,6 @@ static void process_tls_connect(void)
 
     conn_status = TLS_CONNECTED_STATUS;
     reconnect_reset(&conn_reconnect.tls);
-    //provisioning_notify_status(conn_status);
 
     if (start_application_layer_session() != ESP_OK) 
         process_tls_disconnect();
@@ -1058,7 +1222,6 @@ static void process_tls_disconnect(void)
             /* fallthrough */
         case TLS_CONNECTED_STATUS:
             conn_status = TLS_CONNECTING_STATUS;
-            //provisioning_notify_status(conn_status);
             /* fallthrough */
         case TLS_CONNECTING_STATUS:
             shutdown_tls_session();
@@ -1089,8 +1252,6 @@ static void process_application_session_connect(void)
     app_session.status = APPLICATION_SESSION_ACTIVE;
     conn_status = APPLICATION_LAYER_CONNECTED_STATUS;
     reconnect_reset(&conn_reconnect.app);
-    //provisioning_notify_status(conn_status);
-    //shutdown_ble_provisioning();
 }
 
 /* Application layer handshake failed. Retry it */
@@ -1113,7 +1274,6 @@ static void process_application_session_disconnect(void)
 
     shutdown_application_layer_session();
     conn_status = TLS_CONNECTED_STATUS;
-    //provisioning_notify_status(conn_status);
     if (!reconnect_active(&conn_reconnect.app))
         reconnect_start(&conn_reconnect.app);
 }

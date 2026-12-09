@@ -7,3 +7,4 @@ idf_component_register(INCLUDE_DIRS "include"
 target_add_binary_data(${COMPONENT_LIB} "certs/ca.crt" TEXT)
 target_add_binary_data(${COMPONENT_LIB} "certs/anchor.crt" TEXT)
 target_add_binary_data(${COMPONENT_LIB} "certs/anchor.key" TEXT)
+target_add_binary_data(${COMPONENT_LIB} "wifi.creds" TEXT)
