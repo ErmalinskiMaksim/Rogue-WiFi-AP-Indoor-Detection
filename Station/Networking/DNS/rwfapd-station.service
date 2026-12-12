@@ -1,0 +1,11 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+
+<service-group>
+    <name replace-wildcards="yes">RWFAPD Station</name>
+
+    <service>
+        <type>_rwfapd-station._tcp</type>
+        <port>6767</port>
+    </service>
+</service-group>

@@ -1,0 +1,19 @@
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS measurements (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    probe_id          INTEGER NOT NULL,
+    received_at_utc_ns INTEGER NOT NULL,
+    measurement_type  INTEGER NOT NULL,
+    timestamp_us      INTEGER NOT NULL,
+    measurement_id    INTEGER NOT NULL,
+    payload           BLOB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_measurements_probe_time
+ON measurements(probe_id, received_at_utc_ns);
+
+CREATE INDEX IF NOT EXISTS idx_measurements_measurement_time
+ON measurements(measurement_type, timestamp_us);
