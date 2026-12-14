@@ -1,6 +1,8 @@
 #include "RssiProcessor.h"
+#include "DistanceEstimator.h"
 #include <cmath>
 
+// addSample() -> pruneOldSamples() -> calculateMedian() -> updateEMA() -> calculateVariance() -> rebuildFilterState() 
 RssiProcessor::RssiProcessor(RssiFilterConfig cfg)
     : m_config{std::move(cfg)}
     , m_samples{}
@@ -26,23 +28,18 @@ RssiProcessor::RssiProcessor(RssiFilterConfig cfg)
     }
 }
 
-// called after inserting a new element and calculating median
-void RssiProcessor::updateEma(double median) noexcept
-{
-    const double alpha = m_config.ema_alpha;
-
+void RssiProcessor::updateEma(double median) noexcept {
     if (!m_ema) {
         m_ema = median;
         return;
     }
 
-    *m_ema = alpha * median + (1.0 - alpha) * *m_ema;
+    *m_ema = m_config.ema_alpha 
+        * median + (1.0 - m_config.ema_alpha) * *m_ema;
 }
 
-void RssiProcessor::rebuildFilterState()
-{
+void RssiProcessor::rebuildFilterState() {
     m_ema.reset();
-    m_variance = 0.0;
 
     for (size_t i = 1; i <= m_samples.size(); ++i) {
         if (auto median = calculateMedian(i))
@@ -53,26 +50,23 @@ void RssiProcessor::rebuildFilterState()
         m_variance = calculateVariance(*median);
 }
 
-void RssiProcessor::pruneOldSamples(Timestamp cutoff)
-{
-    bool removed = false;
+void RssiProcessor::pruneOldSamples(Timestamp cutoff) {
+    bool anyRemoved = false;
 
-    while (!m_samples.empty() &&
-           m_samples.front().timestamp < cutoff)
-    {
+    while (m_samples.front().timestamp < cutoff
+            && !m_samples.empty()) {
         m_samples.pop_front();
-        removed = true;
+        anyRemoved = true;
     }
 
-    if (removed)
+    if (anyRemoved)
         rebuildFilterState();
 }
 
-void RssiProcessor::addSample(Timestamp now, RssiType rssi)
-{
+void RssiProcessor::addSample(Timestamp now, RssiType rssi) {
     m_samples.push_back({ .timestamp = now, .rssi = rssi });
 
-    if (auto median = calculateMedian(m_samples.size()); median) {
+    if (auto median = calculateMedian(m_samples.size())) {
         updateEma(*median);
         m_variance = calculateVariance(*median);
     }
@@ -84,18 +78,15 @@ void RssiProcessor::reset() noexcept {
     m_variance = 0.0;
 }
 
-double RssiProcessor::calculateVariance(double median) const {
+double RssiProcessor::calculateVariance(double median) const noexcept {
     auto sz = m_samples.size();
     double variance = 0.0;
 
-    const size_t count = std::min(
-        m_config.median_window_size,
-        m_samples.size());
-
+    auto count = std::min(m_config.median_window_size, sz);
     if (!count)
         return variance;
 
-    for (size_t i = sz - count; i < sz; ++i) {
+    for (auto i = sz - count; i < sz; ++i) {
         const double difference = m_samples[i].rssi - median;
         variance += difference * difference;
     }
@@ -103,59 +94,47 @@ double RssiProcessor::calculateVariance(double median) const {
     return variance / static_cast<double>(count);
 }
 
-OptRssi RssiProcessor::calculateMedian(size_t end) const
-{
-    const size_t count = std::min(
-        m_config.median_window_size,
-        end);
-
-    if (count == 0)
+std::optional<double> RssiProcessor::calculateMedian(size_t end) const {
+    auto count = std::min(m_config.median_window_size, end);
+    if (!count)
         return std::nullopt;
 
     std::vector<double> values;
     values.reserve(count);
 
-    for (size_t i = end - count; i < end; ++i)
+    for (auto i = end - count; i < end; ++i)
         values.push_back(m_samples[i].rssi);
 
-    const auto middle = values.begin() + count / 2;
+    auto middle = values.begin() + count / 2;
 
-    std::nth_element(
-        values.begin(),
-        middle,
-        values.end());
+    std::nth_element(values.begin(), middle, values.end());
 
-    const double upper = *middle;
+    auto upper = *middle;
 
-    if (count % 2 != 0)
+    if (count % 2)
         return upper;
 
-    const auto lower = std::max_element(
-        values.begin(),
-        middle);
+    auto lower = std::max_element(values.begin(), middle);
 
     return (*lower + upper) / 2.0;
 }
 
 double RssiProcessor::calculateDistanceWeight(
-    double rssi_variance, double distance, double path_loss_exponent) const
-{
-    const double variance = std::clamp(
-        rssi_variance,
-        m_config.minimum_variance,
-        m_config.maximum_variance);
+    double rssi_variance, double distance, double path_loss_exponent) const {
+    auto variance = std::clamp(
+            rssi_variance
+            , m_config.minimum_variance
+            , m_config.maximum_variance);
 
-    const double derivative =
-        std::log(10.0) * distance /
-        (10.0 * path_loss_exponent);
+    auto derivative = 
+        PathLossEstimator::calculateDistanceDerivative(distance, path_loss_exponent);
 
-    const double distance_variance =
-        derivative * derivative * variance;
+    auto distance_variance = derivative * derivative * variance;
 
     return 1.0 / distance_variance;
 }
 
-std::optional<FilteredRssi> RssiProcessor::filterRssi(size_t minSamples) const {
+std::optional<FilteredRssi> RssiProcessor::filterRssi(size_t minSamples) const noexcept {
     if (!m_ema || m_samples.size() < minSamples)
         return std::nullopt;
 
@@ -165,6 +144,3 @@ std::optional<FilteredRssi> RssiProcessor::filterRssi(size_t minSamples) const {
         .sample_count = m_samples.size()
     };
 }
-
-
-// REBUILD FILTER STATE AFTER PRUNING

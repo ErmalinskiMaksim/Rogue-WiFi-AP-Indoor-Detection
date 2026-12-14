@@ -1,30 +1,30 @@
 #include "PositionHistory.h"
 
-PositionHistoryManager::PositionHistoryManager(
-    PositionHistoryConfig cfg)
+PositionHistoryManager::PositionHistoryManager(Config cfg)
     : m_config{std::move(cfg)}
 {}
 
+/* Removes old position estimates */
 void PositionHistoryManager::pruneOldHistory(Timestamp now) noexcept {
 
     if (!m_history.empty()) {
         const auto cutoff = now - m_config.retention;
 
-        while (!m_history.empty() &&
-               m_history.front().timestamp < cutoff)
-        {
+        while (m_history.front().timestamp < cutoff
+                && !m_history.empty()) {
             m_history.pop_front();
         }
     }
 }
 
+/* Adds a new position estimate */
 bool PositionHistoryManager::addPositionEstimate(
         PositionEstimate estimate, Timestamp now) {
 
     pruneOldHistory(now);
 
     if (!m_history.empty()) {
-        const auto elapsed =
+        auto elapsed =
             estimate.timestamp - m_history.back().timestamp;
 
         if (elapsed < m_config.min_interval)
@@ -39,6 +39,7 @@ bool PositionHistoryManager::addPositionEstimate(
     return true;
 }
 
+/* Returns position estimate history */
 const HistoryBuffer& PositionHistoryManager::getHistory() const noexcept {
     return m_history;
 }

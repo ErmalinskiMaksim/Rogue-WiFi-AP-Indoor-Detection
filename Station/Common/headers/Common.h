@@ -16,30 +16,17 @@ using Timestamp = Clock::time_point;
 using Mac = std::array<uint8_t, 6>;
 using RssiType = int8_t;
 
-inline std::string toBssidString(const Mac& mac)
-{
-    static constexpr std::string_view hex = "0123456789ABCDEF";
+struct Position {
+    double x;
+    double y;
+};
 
-    std::string result(17, ':');
-
-    for (size_t i = 0; i < mac.size(); ++i) {
-        result[i * 3] = hex[mac[i] >> 4];
-        result[i * 3 + 1] = hex[mac[i] & 0x0F];
-    }
-
-    return result;
-}
-
-inline int64_t toUnixNanoseconds(
-    WallTimestamp timestamp)
-{
+inline int64_t toUnixNanoseconds(WallTimestamp timestamp) {
     return std::chrono::duration_cast<NSec>(
             timestamp.time_since_epoch()).count();
 }
 
-inline WallTimestamp fromUnixNanoseconds(
-    int64_t timestamp_ns)
-{
+inline WallTimestamp fromUnixNanoseconds(int64_t timestamp_ns) {
     return WallTimestamp{
         std::chrono::duration_cast<SystemClock::duration>(
             NSec{timestamp_ns}

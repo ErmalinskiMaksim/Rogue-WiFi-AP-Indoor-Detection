@@ -1,36 +1,30 @@
 #ifndef POSITION_HISTORY_H
 #define POSITION_HISTORY_H
 
-#include "Common.h"
+#include "PositionEstimate.h"
 
 #include <deque>
 
-struct PositionEstimate {
-    Mac bssid{};
-    double x{};
-    double y{};
-    double confidence{};
-    Timestamp timestamp;
-};
-
-struct PositionHistoryConfig {
-    Sec retention{3600};
-    size_t max_estimates{120};
-    MSec min_interval{1000};
-};
-
 using HistoryBuffer = std::deque<PositionEstimate>;
 
+/* Manages position estimate history recorded by an anchor. */
 class PositionHistoryManager {
 public:
-    explicit PositionHistoryManager(PositionHistoryConfig);
+    struct Config {
+        Sec retention{3600};
+        size_t max_estimates{120};
+        MSec min_interval{1000};
+    };
+
+public:
+    explicit PositionHistoryManager(Config);
 
     bool addPositionEstimate(PositionEstimate, Timestamp);
     const HistoryBuffer& getHistory() const noexcept;
 private:
     void pruneOldHistory(Timestamp) noexcept;
 private:
-    PositionHistoryConfig m_config;
+    Config m_config;
     HistoryBuffer m_history;
 };
 

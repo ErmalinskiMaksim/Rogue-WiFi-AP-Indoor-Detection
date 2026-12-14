@@ -87,5 +87,11 @@ target_include_directories(Station PRIVATE
 
 add_compile_options(-fdebug-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.)
 
-target_link_libraries(Station PRIVATE Boost::boost Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
-target_link_libraries(Station PRIVATE Qt::Widgets)
+target_link_libraries(Station PRIVATE
+    Boost::boost
+    Threads::Threads
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    Qt::Widgets
+    Qt::Core
+)

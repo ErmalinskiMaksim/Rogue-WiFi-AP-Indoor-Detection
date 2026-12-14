@@ -5,8 +5,6 @@
 #include <optional>
 #include <deque>
 
-using OptRssi = std::optional<double>;
-
 struct RssiSample {
     Timestamp timestamp{};
     RssiType rssi{};
@@ -27,24 +25,8 @@ struct RssiFilterConfig {
     double maximum_variance{100.0};
 };
 
-// addSample()
-//     |
-//     v
-// pruneOldSamples()
-//     |
-//     v
-// calculateMedian()
-//     |
-//     v
-// updateEMA()
-//     |
-//     v
-// calculateVariance()
-//     |
-//     v
-// update FilteredRssi
-
-
+/* RSSI processor. Accumulates and filters RSSI over a time window
+ * to produce a single smoothened result. */
 class RssiProcessor {
 public:
     explicit RssiProcessor(RssiFilterConfig);
@@ -54,11 +36,11 @@ public:
     void reset() noexcept;
 
     double calculateDistanceWeight(double, double, double) const;
-    std::optional<FilteredRssi> filterRssi(size_t) const;
+    std::optional<FilteredRssi> filterRssi(size_t) const noexcept;
 
 private:
-    double calculateVariance(double) const;
-    OptRssi calculateMedian(size_t) const;
+    double calculateVariance(double) const noexcept;
+    std::optional<double> calculateMedian(size_t) const;
     void updateEma(double) noexcept;
     void rebuildFilterState();
 
@@ -66,13 +48,8 @@ private:
     RssiFilterConfig m_config;
     // Raw RSSI observations.
     std::deque<RssiSample> m_samples;
-    OptRssi m_ema;
+    std::optional<double> m_ema;
     double m_variance{};
-};
-
-struct AnchorState {
-    uint64_t probe_id;
-    RssiProcessor processor;
 };
 
 #endif // !RSSI_PROCESSOR_H
