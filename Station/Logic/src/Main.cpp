@@ -1,32 +1,58 @@
 #include <thread>
 #include <vector>
 
+#include "Common.h"
+#include "GuiWorker.h"
 #include "Station.h"
 #include "ApplicationLogic.h"
 #include "PositioningEngine.h"
 #include "AnchorConnectionState.h"
 #include "ApStatusEstimate.h"
-#include "GuiEngine.h"
-#include <QApplication>
+#include "ApStatusEstimate.h"
 
 int main(int argc, char* argv[]) {
-    QApplication app(argc, argv);
-
     ApPositionQueue positionQueue;
+    positionQueue.push({
+        .bssid = { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC},
+        .pos = {600.0, 700.0},
+        .confidence = 0.9,
+        .timestamp = Clock::now(),
+    });
+    
     ApStatusQueue statusQueue;
-    AnchorConnectionQueue connectionQueue;
+    statusQueue.push({
+        .threat_type = ThreatType::None,
+        .severity = Severity::Unknown,
+        .bssid = { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC},
+        .confidence = 0.7,
+        .detected = Clock::now(),
+        .description = "AP is unknown. Does not show rogue patters",
+    });
 
-    Gui gui(
+    AnchorConnectionQueue connectionQueue;
+    connectionQueue.push({
+        .mac = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 },
+        .state = AnchorConnectionState::Connected,
+    });
+
+    connectionQueue.push({
+        .mac = { 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 },
+        .state = AnchorConnectionState::Connected,
+    });
+
+    connectionQueue.push({
+        .mac = { 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 },
+        .state = AnchorConnectionState::Connected,
+    });
+
+    GuiWorker gui(
         positionQueue,
         statusQueue,
-        connectionQueue
+        connectionQueue,
+        argc, argv
     );
 
-    gui.setWindowTitle("Station - GUI Test");
-    gui.resize(1200, 800);
-    gui.show();
-
-    return app.exec();
+    return gui.run();;
 }
 // int main() {
     // AnchorList anchors = {{

@@ -7,13 +7,13 @@
 class QTimer;
 class QStackedWidget;
 
-class Gui : public QWidget {
+class GuiEngine : public QWidget {
     Q_OBJECT
 
 public:
-    explicit Gui(ApPositionQueue&, ApStatusQueue&, AnchorConnectionQueue&
+    explicit GuiEngine(ApPositionQueue&, ApStatusQueue&, AnchorConnectionQueue&
             ,QWidget* parent = nullptr);
-    virtual ~Gui() = default;
+    virtual ~GuiEngine() = default;
 
 private slots:
     void processIncomingMessages();
@@ -37,4 +37,3 @@ private:
 };
 
 #endif 
-

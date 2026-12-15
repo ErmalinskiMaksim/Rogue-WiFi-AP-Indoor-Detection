@@ -4,7 +4,7 @@
 #include <QVBoxLayout>
 #include <QTimer>
 
-Gui::Gui(
+GuiEngine::GuiEngine(
         ApPositionQueue& positionQueue
         , ApStatusQueue& statusQueue
         , AnchorConnectionQueue& connQueue
@@ -20,7 +20,7 @@ Gui::Gui(
         m_timer,
         &QTimer::timeout,
         this,
-        &Gui::processIncomingMessages
+        &GuiEngine::processIncomingMessages
     );
 
     // states
@@ -39,7 +39,7 @@ Gui::Gui(
         m_configWidget,
         &ConfigurationStateWidget::configurationCompleted,
         this,
-        &Gui::enterSteadyState
+        &GuiEngine::enterSteadyState
     );
 
     m_stack->setCurrentWidget(m_configWidget);
@@ -47,7 +47,7 @@ Gui::Gui(
     m_timer->start(20); // mili
 }
 
-void Gui::enterSteadyState(const GuiConfigModel::Config& config) {
+void GuiEngine::enterSteadyState(const GuiConfigModel::Config& config) {
     if (m_state == State::Steady)
         return;
 
@@ -58,7 +58,7 @@ void Gui::enterSteadyState(const GuiConfigModel::Config& config) {
     m_stack->setCurrentWidget(m_steadyWidget);
 }
 
-void Gui::processIncomingMessages() {
+void GuiEngine::processIncomingMessages() {
     if (!m_consumer.processMessages())
         return;
 

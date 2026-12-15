@@ -10,14 +10,21 @@ enum class ThreatType {
     EvilTwin,
     Deauthentication,
     BeaconFlood,
-    RfAnomaly
+    RfAnomaly,
+    None
+};
+
+enum class Severity {
+    Safe, 
+    Unknown,
+    Rogue
 };
 
 struct ApStatusEstimate {
     ApStatusID id{};
 
     ThreatType threat_type;
-    // Severity severity;
+    Severity severity;
 
     Mac bssid;
     double confidence{};
