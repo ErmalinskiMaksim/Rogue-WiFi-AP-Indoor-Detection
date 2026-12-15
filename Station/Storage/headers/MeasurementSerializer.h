@@ -5,13 +5,13 @@
 
 class MeasurementSerializer {
 public:
-    static std::vector<uint8_t> serialize(const Measurement& measurement) {
-
-    }
-
-    static Measurement deserialize(std::span<const uint8_t> payload) {
-
-    }
+    // static std::vector<uint8_t> serialize(const Measurement& measurement) {
+    //
+    // }
+    //
+    // static Measurement deserialize(std::span<const uint8_t> payload) {
+    //
+    // }
 };
 
 #endif // !MEASUREMENT_SERIALIZER

@@ -5,15 +5,27 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 project(Station LANGUAGES CXX)
 
 set(Boost_NO_BOOST_CMAKE ON)
+set(CMAKE_AUTOMOC ON)
+
 find_package(Boost REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
+
 qt_standard_project_setup()
+
+# Resolve Qt MOC autogen errors
+file(GLOB HEADERS_FOR_MOC
+    ${CMAKE_CURRENT_SOURCE_DIR}/GUI/headers/GuiEngine.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/GUI/headers/GuiAnchorDialogWidget.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/GUI/headers/GuiMapWidget.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/GUI/headers/GuiStateMachine.h
+)
 
 # -------
 file(GLOB SRC
+    ${HEADERS_FOR_MOC}
     ${CMAKE_CURRENT_SOURCE_DIR}/GUI/src/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Logic/src/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Networking/src/*.cpp
@@ -81,8 +93,8 @@ target_include_directories(Station PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Logic/headers
     ${CMAKE_CURRENT_SOURCE_DIR}/Networking/headers
     ${CMAKE_CURRENT_SOURCE_DIR}/PositioningEngine/headers
-    # ${CMAKE_CURRENT_SOURCE_DIR}/RogueApEngine/headers
-    # ${CMAKE_CURRENT_SOURCE_DIR}/Storage/headers
+    ${CMAKE_CURRENT_SOURCE_DIR}/RogueApEngine/headers
+    ${CMAKE_CURRENT_SOURCE_DIR}/Storage/headers
 )
 
 add_compile_options(-fdebug-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.)

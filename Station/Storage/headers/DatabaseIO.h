@@ -7,6 +7,7 @@
 #include <expected>
 #include <limits>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -169,10 +170,8 @@ public:
             return std::unexpected("Truncated byte array");
         }
 
-        std::vector<uint8_t> result(
-            m_data.begin() + m_offset,
-            m_data.begin() + m_offset + *size
-        );
+        auto start = m_data.begin() + static_cast<long>(m_offset);
+        std::vector<uint8_t> result(start, start + *size);
 
         m_offset += *size;
 

@@ -4,8 +4,31 @@
 #include "Station.h"
 #include "ApplicationLogic.h"
 #include "PositioningEngine.h"
+#include "AnchorConnectionState.h"
+#include "ApStatusEstimate.h"
+#include "GuiEngine.h"
+#include <QApplication>
 
-int main() {
+int main(int argc, char* argv[]) {
+    QApplication app(argc, argv);
+
+    ApPositionQueue positionQueue;
+    ApStatusQueue statusQueue;
+    AnchorConnectionQueue connectionQueue;
+
+    Gui gui(
+        positionQueue,
+        statusQueue,
+        connectionQueue
+    );
+
+    gui.setWindowTitle("Station - GUI Test");
+    gui.resize(1200, 800);
+    gui.show();
+
+    return app.exec();
+}
+// int main() {
     // AnchorList anchors = {{
     //     {
     //         .probe_id = 101, // FIXME
@@ -87,5 +110,5 @@ int main() {
     // // remaining queued measurements before exiting.
     //
     //
-    return 0;
-}
+    // return 0;
+// }

@@ -45,6 +45,12 @@ struct MacHash {
     }
 };
 
+
+template <typename ID>
+static ID createIdFromMac(const Mac& mac) { 
+    return static_cast<ID>(MacHash{}(mac));
+}
+
 using MacSet = std::unordered_set<Mac, MacHash>;
 
 #endif // !COMMON_H

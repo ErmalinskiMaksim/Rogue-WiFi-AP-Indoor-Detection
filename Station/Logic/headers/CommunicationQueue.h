@@ -34,13 +34,24 @@ public:
             return !m_queue.empty() || m_stopped;
         });
 
-        if (m_queue.empty())
+        if (m_queue.empty() || m_stopped)
             return std::nullopt;
 
         auto result = std::move(m_queue.front());
         m_queue.pop_front();
 
         return result;
+    }
+
+    std::optional<Data> tryPop() {
+        std::lock_guard lock(m_mutex);
+
+        if (m_queue.empty()) return std::nullopt;
+
+        auto out = std::optional<Data>{std::move(m_queue.front())};
+        m_queue.pop_front();
+        
+        return out;
     }
 
     void stop() noexcept {

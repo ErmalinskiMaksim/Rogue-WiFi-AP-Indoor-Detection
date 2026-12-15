@@ -3,6 +3,7 @@
 
 #include "UserInventory.h"
 #include "StatisticsDatabase.h"
+#include "ApStatusEstimate.h"
 #include <vector>
 #include <string>
 
@@ -17,12 +18,7 @@ struct AnalysisInput {
     std::shared_ptr<const KnownApSnapshot> known_aps;
 };
 
-enum class ThreatType {
-    EvilTwin,
-    Deauthentication,
-    BeaconFlood,
-    RfAnomaly
-};
+
 
 enum class Severity {
     Informational,

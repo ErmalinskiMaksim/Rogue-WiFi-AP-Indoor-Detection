@@ -1,17 +1,9 @@
 #ifndef GUI_STATE_MACHINE_H
 #define GUI_STATE_MACHINE_H
 
-#include <unordered_map>
-
 #include "GuiMapWidget.h"
-#include "GuiInputDispatcher.h"
-
-
-struct Configuration {
-    double spaceLength;
-    double spaceWidth;
-    QString imagePath;
-};
+#include "GuiModel.h"
+#include "GuiConfigModel.h"
 
 class QTextBrowser;
 class QLineEdit;
@@ -21,18 +13,18 @@ class ConfigurationStateWidget : public QWidget {
     Q_OBJECT
 
 public:
-    explicit ConfigurationStateWidget(QWidget* parent = nullptr);
-
-    Configuration configuration() const;
+    explicit ConfigurationStateWidget(GuiConfigModel&, QWidget* parent = nullptr);
+    virtual ~ConfigurationStateWidget() = default;
 
 signals:
-    void configurationCompleted(const Configuration& config);
+    void configurationCompleted(const GuiConfigModel::Config&);
 
 private slots:
     void selectImage();
     void clearAnchors();
     void onImageClicked(const QPointF&);
     void updateRunButton();
+    void onRunClicked();
 
 private:
     QLineEdit* m_length;
@@ -42,37 +34,31 @@ private:
     QPushButton* m_clearButton;
     QPushButton* m_runButton;
 
-    MapPanel* m_mapPanel;
+    GuiMapWidget* m_mapPanel;
 
-    QString m_imagePath;
-    GuiAnchorList m_anchors;
-
-    static constexpr size_t REQUIRED_ANCHORS = 3;
+    GuiConfigModel* p_model;
 };
 
 class SteadyStateWidget : public QWidget {
     Q_OBJECT
 
 public:
-    explicit SteadyStateWidget(QWidget* parent = nullptr);
+    explicit SteadyStateWidget(const GuiModel&, const GuiConfigModel&, QWidget* parent = nullptr);
+    virtual ~SteadyStateWidget() = default;
 
-    void initialize(const Configuration& config, const GuiAnchorList& initialAnchors);
-
-public slots:
-    void onApPositionReceived(const Position&);
-    void onApStatusReceived(const Status&);
+    void initialize(const GuiConfigModel::Config&);
+    void refresh();
 
 private slots:
     void onApSelected(GuiApID);
 
 private:
-    using GuiApDescriptionDict = std::unordered_map<GuiApID, Description>;
-
-    MapPanel* m_mapPanel;
+    GuiMapWidget* m_mapPanel;
     QTextBrowser* m_textPanel;
+    const GuiModel* p_model;
+    const GuiConfigModel* p_cfgModel;
 
-    GuiApDescriptionDict m_descriptions;
-    GuiAnchorID m_selectedGuiAnchorId = 0;
+    GuiApID m_selectedGuiApId = 0;
 };
 
 #endif

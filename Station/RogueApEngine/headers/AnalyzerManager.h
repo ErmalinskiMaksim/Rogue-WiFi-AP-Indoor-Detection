@@ -5,16 +5,12 @@
 
 class AnalyzerManager {
 public:
-    void registerAnalyzer(
-        std::unique_ptr<IAPAnalyzer> analyzer
-    );
+    void registerAnalyzer(std::unique_ptr<IAnalyzer> analyzer);
 
-    std::vector<AnalyzerFinding> analyze(
-        const APAnalysisContext& context
-    ) const;
+    std::vector<AnalyzerFinding> analyze(const AnalysisInput& context) const;
 
 private:
-    std::vector<std::unique_ptr<IAPAnalyzer>> m_analyzers;
+    std::vector<std::unique_ptr<IAnalyzer>> m_analyzers;
 };
 
 #endif

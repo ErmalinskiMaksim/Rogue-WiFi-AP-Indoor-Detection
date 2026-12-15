@@ -1,22 +1,112 @@
+#include "GuiConfigModel.h"
 #include "GuiMapWidget.h"
 #include "GuiStateMachine.h"
+#include "GuiAnchorDialogWidget.h"
 
 #include <QLineEdit>
 #include <QPushButton>
 #include <QFileDialog>
 #include <QTextBrowser>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
 
-/* Updates the state of the 'Run' button. Unlocking button requires:
- * 1. Space dimensions must be entered
- * 2. Space plan image must be loaded
- * 3. A minimum amount of anchors must be marked in the map
- * */
+ConfigurationStateWidget::ConfigurationStateWidget(
+    GuiConfigModel& model,
+    QWidget* parent
+)
+    : QWidget(parent)
+    , p_model(&model)
+{
+    // Create widgets
+    m_length = new QLineEdit(this);
+    m_width = new QLineEdit(this);
+
+    m_selectImageButton = new QPushButton("Select Map Image", this);
+    m_clearButton = new QPushButton("Clear Anchors", this);
+    m_runButton = new QPushButton("Run", this);
+
+    m_mapPanel = new GuiMapWidget(this);
+
+    // Initial state
+    m_runButton->setEnabled(false);
+
+    // Layout
+    auto* layout = new QVBoxLayout(this);
+
+    auto* dimensionsLayout = new QHBoxLayout;
+    dimensionsLayout->addWidget(m_length);
+    dimensionsLayout->addWidget(m_width);
+
+    auto* buttonsLayout = new QHBoxLayout;
+    buttonsLayout->addWidget(m_selectImageButton);
+    buttonsLayout->addWidget(m_clearButton);
+    buttonsLayout->addWidget(m_runButton);
+
+    layout->addLayout(dimensionsLayout);
+    layout->addLayout(buttonsLayout);
+    layout->addWidget(m_mapPanel);
+
+    // Connections
+    connect(
+        m_mapPanel,
+        &GuiMapWidget::imageClicked,
+        this,
+        &ConfigurationStateWidget::onImageClicked
+    );
+
+    connect(
+        m_selectImageButton,
+        &QPushButton::clicked,
+        this,
+        &ConfigurationStateWidget::selectImage
+    );
+
+    connect(
+        m_clearButton,
+        &QPushButton::clicked,
+        this,
+        &ConfigurationStateWidget::clearAnchors
+    );
+
+    connect(
+        m_runButton,
+        &QPushButton::clicked,
+        this,
+        &ConfigurationStateWidget::onRunClicked
+    );
+
+    connect(
+        m_length,
+        &QLineEdit::textChanged,
+        this,
+        &ConfigurationStateWidget::updateRunButton
+    );
+
+    connect(
+        m_width,
+        &QLineEdit::textChanged,
+        this,
+        &ConfigurationStateWidget::updateRunButton
+    );
+
+    updateRunButton();
+}
+
+/* Updates the state of the 'Run' button. */
 void ConfigurationStateWidget::updateRunButton() {
-    bool validParameters = !m_length->text().isEmpty() && !m_width->text().isEmpty();
-    bool validImage = !m_imagePath.isEmpty();
-    bool validGuiAnchors = m_anchors.size() == REQUIRED_ANCHORS;
+    bool validLength = false;
+    bool validWidth = false;
 
-    m_runButton->setEnabled(validParameters && validImage && validGuiAnchors);
+    const double length = m_length->text().toDouble(&validLength);
+    const double width = m_width->text().toDouble(&validWidth);
+
+    if (validLength)
+        p_model->setSpaceLength(length);
+
+    if (validWidth)
+        p_model->setSpaceWidth(width);
+
+    m_runButton->setEnabled(p_model->isValid());
 }
 
 /* 'Select Map Image' button */
@@ -32,10 +122,10 @@ void ConfigurationStateWidget::selectImage() {
     if (image.isNull())
         return;
 
-    m_imagePath = path;
+    p_model->setImagePath(path);
     m_mapPanel->setImage(image);
 
-    m_anchors.clear();
+    p_model->clearAnchors();
     m_mapPanel->clearAnchors();
 
     updateRunButton();
@@ -43,52 +133,102 @@ void ConfigurationStateWidget::selectImage() {
 
 /* Puts a mark in a map */
 void ConfigurationStateWidget::onImageClicked(const QPointF& position) {
-    if (m_anchors.size() >= REQUIRED_ANCHORS)
+    m_mapPanel->setAnchorPreview(position);
+
+    GuiAnchorDialogWidget dialog(this);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        m_mapPanel->clearAnchorPreview();
         return;
+    }
 
-    m_anchors.push_back({
-        .id = 0, // FIXME: must be derived from BSSID
-        .position = position
-    });
+    auto mac = dialog.macAddress();
 
-    m_mapPanel->addAnchor(m_anchors.back());
+    if (!mac || !(p_model->addAnchor(*mac, position))) {
+        m_mapPanel->clearAnchorPreview();
+        return;
+    }
+
+    m_mapPanel->clearAnchorPreview();
+    m_mapPanel->setAnchors(p_model->anchors());
 
     updateRunButton();
 }
-
 /* Clears the map */
 void ConfigurationStateWidget::clearAnchors() {
-    m_anchors.clear();
+    p_model->clearAnchors();
+
     m_mapPanel->clearAnchors();
 
     updateRunButton();
 }
 
-/* Position presenter */
-void SteadyStateWidget::onApPositionReceived(const Position& position) {
-    m_mapPanel->addAnchor({
-        .id = position.id,
-        .position = QPointF(position.x, position.y),
-    });
+/* Changes state to steady if config is finished */
+void ConfigurationStateWidget::onRunClicked() {
+    if (!p_model->isValid())
+        return;
+
+    emit configurationCompleted(p_model->configuration());
 }
 
-/* Rogue assessment presenter */
-void SteadyStateWidget::onApStatusReceived(const Status& status) {
-    m_descriptions[status.id] = status;
+SteadyStateWidget::SteadyStateWidget(
+    const GuiModel& model,
+    const GuiConfigModel& cfgModel,
+    QWidget* parent
+)
+    : QWidget(parent)
+    , p_model(&model)
+    , p_cfgModel(&cfgModel)
+{
+    m_mapPanel = new GuiMapWidget(this);
+    m_textPanel = new QTextBrowser(this);
 
-    if (status.id == m_selectedGuiAnchorId) {
-        m_textPanel->setText(QString::fromStdString(status.text));
-    }
+    auto* layout = new QHBoxLayout(this);
+
+    layout->addWidget(m_mapPanel, 2);
+    layout->addWidget(m_textPanel, 1);
+
+    connect(
+        m_mapPanel,
+        &GuiMapWidget::apClicked,
+        this,
+        &SteadyStateWidget::onApSelected
+    );
+}
+
+/* Configures map image and dimensions. */
+void SteadyStateWidget::initialize(const GuiConfigModel::Config& config) {
+    QImage image(config.imagePath);
+
+    m_mapPanel->setImage(image);
+
+    refresh();
+}
+
+/* Refreshes APs and anchors */
+void SteadyStateWidget::refresh() {
+    m_mapPanel->setAnchors(p_cfgModel->anchors());
+    m_mapPanel->setAps(p_model->aps());
+
+    if (m_selectedGuiApId == 0)
+        return;
+
+    onApSelected(m_selectedGuiApId);
 }
 
 /* GuiAnchor select logic. Displays rogue detection results when clicked. */
-void SteadyStateWidget::onApSelected(GuiAnchorID id) {
-    m_selectedGuiAnchorId = id;
+void SteadyStateWidget::onApSelected(GuiApID id) {
+    m_selectedGuiApId = id;
 
-    if (auto it = m_descriptions.find(id); it != m_descriptions.end()) {
-        m_textPanel->setText(QString::fromStdString(it->second.text));
-    }
-    else {
+    const GuiApData* ap = p_model->findAp(id);
+
+    if (ap && ap->status) {
+        m_textPanel->setText(
+            QString::fromStdString(
+                ap->status->estimate.description
+            )
+        );
+    } else {
         m_textPanel->setText("Waiting for analysis results...");
     }
 }
