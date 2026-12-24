@@ -69,7 +69,7 @@ static void handle_wifi_requests(wifi_req_t *req);
 static void wifi_csi_rx_cb(void *ctx, wifi_csi_info_t *info);
 static esp_err_t wifi_send_csi(wifi_csi_measurement_t *info);
 #if CONFIG_GAIN_CONTROL
-static float adjust_csi_gain(wifi_pkt_rx_ctrl_t *rx_ctrl);
+static csi_gain_t adjust_csi_gain(wifi_pkt_rx_ctrl_t *rx_ctrl);
 #endif
 
 /* Scanning related */
@@ -490,27 +490,29 @@ static void wifi_csi_init(void)
  * */
 static void wifi_csi_rx_cb(void *ctx, wifi_csi_info_t *info)
 {
-    static uint64_t id = 0;
-
     if (!info || !info->buf || info->len > CONFIG_CSI_MAX_LEN) {
-        WIFI_LOGE("CSI buffer is corrupted\n");
+        // WIFI_LOGE("CSI buffer is corrupted\n");
         return;
     }
 
     wifi_csi_measurement_t *sample = NULL;
     if (xQueueReceive(csi_free_queue, &sample, 0) != pdTRUE) {
-        WIFI_LOGE("CSI pool is not available\n");
+        // WIFI_LOGE("CSI pool is not available\n");
         return;
     }
+
     sample->timestamp_us = info->rx_ctrl.timestamp;
-    sample->id = id++;
     sample->metadata = info->rx_ctrl;
     sample->len = info->len;
     memcpy(sample->data, info->buf, info->len);
     memcpy(sample->mac, info->mac, sizeof(info->mac));
 
 #if CONFIG_GAIN_CONTROL
-    sample->compensation_gain = adjust_csi_gain(&info->rx_ctrl);
+    sample->gain = adjust_csi_gain(&info->rx_ctrl);
+#else 
+    sample->gain.compensation_gain = 1.0f;
+    sample->gain.agc_gain = 0;
+    sample->gain.fft_gain = 0;
 #endif
 
     wifi_send_csi(sample);
@@ -518,19 +520,20 @@ static void wifi_csi_rx_cb(void *ctx, wifi_csi_info_t *info)
 
 #if CONFIG_GAIN_CONTROL
 /* Optional gain control for CSI */
-static float adjust_csi_gain(wifi_pkt_rx_ctrl_t *rx_ctrl)
+static csi_gain_t adjust_csi_gain(wifi_pkt_rx_ctrl_t *rx_ctrl)
 {
     if (!rx_ctrl) {
-        WIFI_LOGE("Empty metadata\n");
-        return 0.0f;
+        return (csi_gain_t){0};
     }
 
-    float compensate_gain = 1.0f;
-    static uint32_t count = 0;
+    float compensation_gain = 1.0f;
     static uint8_t agc_gain = 0;
     static int8_t fft_gain = 0;
+    static uint32_t count = 0;
     static uint8_t agc_gain_baseline = 0;
     static int8_t fft_gain_baseline = 0;
+
+    csi_gain_t gain = {0};
 
     esp_csi_gain_ctrl_get_rx_gain(rx_ctrl, &agc_gain, &fft_gain);
     if (count < 100) {
@@ -539,13 +542,16 @@ static float adjust_csi_gain(wifi_pkt_rx_ctrl_t *rx_ctrl)
         esp_csi_gain_ctrl_get_rx_gain_baseline(&agc_gain_baseline, &fft_gain_baseline);
 #if CONFIG_FORCE_GAIN
         esp_csi_gain_ctrl_set_rx_force_gain(agc_gain_baseline, fft_gain_baseline);
-        WIFI_LOGI("fft_force %d, agc_force %d", fft_gain_baseline, agc_gain_baseline);
 #endif
     }
-    esp_csi_gain_ctrl_get_gain_compensation(&compensate_gain, agc_gain, fft_gain);
-    WIFI_LOGI("compensate_gain %f, agc_gain %d, fft_gain %d", compensate_gain, agc_gain, fft_gain);
+    esp_csi_gain_ctrl_get_gain_compensation(&compensation_gain, agc_gain, fft_gain);
     count++; // TODO overflow
-    return compensate_gain;
+
+    gain.compensation_gain = compensation_gain;
+    gain.agc_gain = agc_gain;
+    gain.fft_gain = fft_gain;
+
+    return gain;
 }
 #endif
 
@@ -600,7 +606,6 @@ static esp_err_t make_wifi_scan_config(wifi_snapshot_config_t *in,
 /* Performs a wifi scan */
 static esp_err_t perform_wifi_snapshot(wifi_scan_config_t *cfg)
 {
-    static uint64_t id = 0;
     // TODO set home channel dwell time
     esp_err_t err = esp_wifi_scan_start(cfg, true);
     int64_t end_us = esp_timer_get_time();
@@ -638,7 +643,6 @@ static esp_err_t perform_wifi_snapshot(wifi_scan_config_t *cfg)
         esp_wifi_clear_ap_list();
     } 
     
-    snapshot->id = id++;
     snapshot->timestamp_us = end_us;
     snapshot->count = ap_count;
 
@@ -669,8 +673,6 @@ static void wifi_mgmt_init(void)
 
 static void wifi_mgmt_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 {
-    static uint64_t id = 0;
-
     if (buf == NULL || type != WIFI_PKT_MGMT) {
         return;
     }
@@ -716,12 +718,9 @@ static void wifi_mgmt_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     memset(sample, 0, sizeof(*sample));
 
     /* Basic metadata */
-    sample->id = id++;
     sample->timestamp_us = packet->rx_ctrl.timestamp;
     sample->type = mgmt_type;
-    sample->rssi = packet->rx_ctrl.rssi;
-    sample->channels = (packet->rx_ctrl.channel << 4)
-        + packet->rx_ctrl.secondary_channel;
+    sample->metadata = packet->rx_ctrl;
     sample->frame_control = fc;
 
     /* 802.11 address fields */
@@ -753,6 +752,9 @@ static void wifi_mgmt_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
              mgmt_type == WIFI_MGMT_PROBE_RESP) {
 
         if (len >= 24 + 12 + 4) {
+            sample->beacon_interval =
+                (uint16_t)frame[32] |
+                ((uint16_t)frame[33] << 8);
 
             wifi_mgmt_parse_ies(
                 frame + 24 + 12,
@@ -760,10 +762,6 @@ static void wifi_mgmt_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
                 sample
             );
         }
-
-        sample->beacon_interval =
-            (uint16_t)frame[32] |
-            ((uint16_t)frame[33] << 8);
     }
 
     wifi_send_mgmt(sample);
@@ -827,22 +825,15 @@ static void wifi_mgmt_parse_ies(
                 break;
 
             case 48: /* RSN */
+                /* No size check */
 
-                sample->rsn_original_len = element_len;
-
-                sample->rsn_len = MIN(
-                    element_len,
-                    WIFI_RSN_MAX_LEN
-                );
+                sample->rsn_len = element_len;
 
                 memcpy(
                     sample->rsn,
                     element,
-                    sample->rsn_len
+                    element_len
                 );
-
-                sample->rsn_truncated =
-                    element_len > WIFI_RSN_MAX_LEN;
 
                 break;
         }

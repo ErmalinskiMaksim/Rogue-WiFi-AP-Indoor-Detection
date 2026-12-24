@@ -50,7 +50,7 @@ void RssiProcessor::rebuildFilterState() {
         m_variance = calculateVariance(*median);
 }
 
-void RssiProcessor::pruneOldSamples(Timestamp cutoff) {
+void RssiProcessor::pruneOldSamples(WallTimestamp cutoff) {
     bool anyRemoved = false;
 
     while (m_samples.front().timestamp < cutoff
@@ -63,7 +63,7 @@ void RssiProcessor::pruneOldSamples(Timestamp cutoff) {
         rebuildFilterState();
 }
 
-void RssiProcessor::addSample(Timestamp now, RssiType rssi) {
+void RssiProcessor::addSample(WallTimestamp now, RssiType rssi) {
     m_samples.push_back({ .timestamp = now, .rssi = rssi });
 
     if (auto median = calculateMedian(m_samples.size())) {

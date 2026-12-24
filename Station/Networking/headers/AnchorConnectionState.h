@@ -10,7 +10,7 @@ enum class AnchorConnectionState : uint8_t {
 };
 
 struct AnchorConnectionMessage {
-    Mac mac;
+    AnchorId probe_id;
     AnchorConnectionState state;
 };
 

@@ -55,6 +55,6 @@ void GuiConsumer::processStatus(const ApStatusEstimate& status) {
 
 void GuiConsumer::processConnection(const AnchorConnectionMessage& connection) {
     m_cfgModel.get()
-        .updateAnchorConnection(connection.mac, connection.state);
+        .updateAnchorConnection(connection.probe_id, connection.state);
 }
 

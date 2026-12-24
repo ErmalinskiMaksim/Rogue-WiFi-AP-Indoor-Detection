@@ -32,8 +32,8 @@ private:
     GuiConfigModel m_configModel;
     GuiConsumer m_consumer;
 
-    ConfigurationStateWidget* m_configWidget;
-    SteadyStateWidget* m_steadyWidget;
+    GuiConfigStateWidget* m_configWidget;
+    GuiSteadyStateWidget* m_steadyWidget;
 };
 
 #endif 

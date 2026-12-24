@@ -30,7 +30,7 @@ file(GLOB SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/Logic/src/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Networking/src/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/PositioningEngine/src/*.cpp
-    # ${CMAKE_CURRENT_SOURCE_DIR}/RogueApEngine/src/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/RogueApEngine/src/*.cpp
     # ${CMAKE_CURRENT_SOURCE_DIR}/Storage/src/*.cpp
 )
 add_executable(Station ${SRC})
@@ -85,6 +85,9 @@ target_compile_options(Station PRIVATE
 # definitions
 target_compile_definitions(Station PRIVATE
     $<$<CONFIG:Debug>:DEBUG>
+)
+target_compile_definitions(Station PRIVATE
+    CERTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/certs"
 )
 
 target_include_directories(Station PRIVATE

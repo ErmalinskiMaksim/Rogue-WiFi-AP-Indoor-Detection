@@ -18,6 +18,28 @@
 #define APPLICATION_MESSAGE_MEAS_CSI        0x02
 #define APPLICATION_MESSAGE_MEAS_MGMT       0x03
 
+/* Encoding */
+#define CSI_FIXED_SIZE 42
+#define CSI_MAX_PACKET_SIZE (CSI_FIXED_SIZE + CONFIG_CSI_MAX_LEN)
+#define SNAPSHOT_FIXED_SIZE 24
+#define SNAPSHOT_AP_FIXED_SIZE 14
+#define SNAPSHOT_AP_MAX_SIZE SNAPSHOT_AP_FIXED_SIZE + WIFI_SSID_MAX_LEN
+#define MGMT_FIXED_SIZE 58
+
+/* Snapshot encoding */
+// TODO: make a separate file for that garbage
+#define APPLICATION_AP_FLAG_11B           (1U << 0)
+#define APPLICATION_AP_FLAG_11G           (1U << 1)
+#define APPLICATION_AP_FLAG_11N           (1U << 2)
+#define APPLICATION_AP_FLAG_LR            (1U << 3)
+#define APPLICATION_AP_FLAG_11A           (1U << 4)
+#define APPLICATION_AP_FLAG_11AC          (1U << 5)
+#define APPLICATION_AP_FLAG_11AX          (1U << 6)
+#define APPLICATION_AP_FLAG_WPS           (1U << 7)
+#define APPLICATION_AP_FLAG_FTM_RESPONDER (1U << 8)
+#define APPLICATION_AP_FLAG_FTM_INITIATOR (1U << 9)
+#define APPLICATION_AP_FLAG_AKM_DPP       (1U << 10)
+
 typedef enum {
     APPLICATION_INACTIVE_STATUS,
     APPLICATION_AUTH_STATUS,
@@ -27,8 +49,15 @@ typedef enum {
 typedef enum {
     APPLICATION_SYNC_SCHEDULED,
     APPLICATION_SYNC_REQUEST_SENT,
-    APPLICATION_SYNC_RESPONSE_RECEIVED
+    APPLICATION_SYNC_RESPONSE_RECEIVED,
+    APPLICATION_SYNC_REPORT_SENT
 } application_sync_state_t;
+
+typedef enum {
+    APPLICATION_SYNC_OP_REQUEST = 0,
+    APPLICATION_SYNC_OP_RESPONSE = 1,
+    APPLICATION_SYNC_OP_REPORT = 2
+} application_sync_op_t;
 
 typedef struct {
     int64_t next_us;
@@ -55,9 +84,11 @@ static void encode_frame_length(uint8_t *dst, uint32_t len);
 
 /* Sync */
 static esp_err_t request_sync(raw_network_data_t *packet);
+static esp_err_t send_sync_report(raw_network_data *packet);
 static void application_schedule_sync(void);
 static void process_sync_rx(raw_network_data_t *packet);
-static esp_err_t application_encode_sync(int64_t time, uint8_t *data, int datasize, int *len);
+static esp_err_t application_encode_sync(
+        application_sync_op_t op, int64_t time, uint8_t *data, int datasize, int *len);
 static esp_err_t application_decode_sync(raw_network_data_t *packet, int64_t *time);
 static void process_sync_timeout(int64_t now_us);
 
@@ -70,22 +101,28 @@ static void process_auth_timeout(int64_t now_us);
 
 /* CSI */
 static void update_csi(void);
-static esp_err_t process_csi_sample(raw_network_data_t *packet);
+static esp_err_t process_csi_sample(raw_network_data_t *packet, uint64_t *id);
 static void release_csi(wifi_csi_measurement_t *sample);
-static esp_err_t application_encode_csi(wifi_csi_measurement_t *sample, uint8_t *data, int datasize, int *len);
+static esp_err_t application_encode_csi(
+        wifi_csi_measurement_t *sample, uint8_t *data, int datasize, int *len, const uint64_t *id);
 
 /* Snapshots */
 static void update_wifi_snapshots(void);
-static esp_err_t process_wifi_snapshot(raw_network_data_t *packet);
+static esp_err_t process_wifi_snapshot(raw_network_data_t *packet, uint64_t *id);
 static void release_snapshot(wifi_snapshot_t *snapshot);
-static esp_err_t application_encode_snapshot(wifi_snapshot_t *snapshot, uint8_t *data, int datasize, int *len);
+static esp_err_t application_encode_snapshot(
+        wifi_snapshot_t *snapshot, uint8_t *data, int datasize, int *len, const uint64_t *id);
+static uint8_t application_encode_snapshot_authmode(wifi_auth_mode_t authmode);
+static uint16_t application_encode_snapshot_flags(const wifi_ap_record_t *ap);
+static application_cipher_t application_encode_snapshot_cipher(wifi_cipher_type_t cipher);
 static void application_request_snapshot(void);
 
 /* MGMT */
 static void update_mgmt(void);
-static esp_err_t process_mgmt_sample(raw_network_data_t *packet);
+static esp_err_t process_mgmt_sample(raw_network_data_t *packet, uint64_t *id);
 static void release_mgmt(wifi_mgmt_measurement_t *sample);
-static esp_err_t application_encode_mgmt(wifi_mgmt_measurement_t *sample, uint8_t *data, int datasize, int *len);
+static esp_err_t application_encode_mgmt(
+        wifi_mgmt_measurement_t *sample, uint8_t *data, int datasize, int *len, const uint64_t *id);
 
 /* Radar queues */
 extern QueueHandle_t wifi_snapshot_queue;
@@ -215,6 +252,7 @@ esp_err_t application_process_rx_packets(raw_network_data_t *packet)
 /* Prepares exactly one packet at a time for sending */
 esp_err_t application_process_tx_packets(raw_network_data_t *packet)
 {
+    static uint64_t meas_id = 0;
     if (!packet) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -227,17 +265,19 @@ esp_err_t application_process_tx_packets(raw_network_data_t *packet)
 
     if (application_session.sync.state == APPLICATION_SYNC_SCHEDULED) {
         return request_sync(packet);
+    } else if (application_session.sync.state == APPLICATION_SYNC_RESPONSE_RECEIVED) {
+        return send_sync_report(packet);
     }
     /* Snapshots have high priority */
     if (application_session.pending_snapshot) {
-        return process_wifi_snapshot(packet);
+        return process_wifi_snapshot(packet, &meas_id);
     }
     /* Lowest priority */
     if (application_session.pending_csi) {
-        return process_csi_sample(packet);
+        return process_csi_sample(packet, &meas_id);
     }
     if (application_session.pending_mgmt) {
-        return process_mgmt_sample(packet);
+        return process_mgmt_sample(packet, &meas_id);
     }
 
     /* Nothing was ready to be sent */
@@ -267,6 +307,7 @@ static esp_err_t request_sync(raw_network_data_t *packet)
 {
     int64_t now_us = esp_timer_get_time();
     esp_err_t err = application_encode_sync(
+        APPLICATION_SYNC_OP_REQUEST,
         now_us,
         packet->data,
         sizeof(packet->data),
@@ -277,6 +318,24 @@ static esp_err_t request_sync(raw_network_data_t *packet)
         application_session.sync.sent_us = now_us;
         application_session.sync.state = 
             APPLICATION_SYNC_REQUEST_SENT;
+    }
+
+    return err;
+}
+
+static esp_err_t send_sync_report(raw_network_data_t *packet)
+{
+    esp_err_t err = application_encode_sync(
+        APPLICATION_SYNC_OP_REPORT,
+        application_session.sync.rtt_us,
+        packet->data,
+        sizeof(packet->data),
+        &packet->len
+    );
+    
+    if (err == ESP_OK) {
+        application_session.sync.state = 
+            APPLICATION_SYNC_REPORT_SENT;
     }
 
     return err;
@@ -333,11 +392,12 @@ static void application_schedule_sync(void)
     application_session.sync.state = APPLICATION_SYNC_SCHEDULED; 
 }
 
-static esp_err_t application_encode_sync(int64_t time, uint8_t *data, int datasize, int *len)
+static esp_err_t application_encode_sync(
+        application_sync_op_t op, int64_t time, uint8_t *data, int datasize, int *len)
 {
     /* [length_payload:4]
      * [[cmd_type:1][cmd_op:1][session_id:4]]
-     * [time:8]
+     * [time (either a timestamp during request or RTT):8]  
      * Total size: 14 bytes + 4 header
      * */ 
 
@@ -349,16 +409,16 @@ static esp_err_t application_encode_sync(int64_t time, uint8_t *data, int datasi
 
     *len = 0;
 
-    if (datasize < required_size + APP_FRAME_HEADER_SIZE) {
+    if (datasize < required_size + APPLICATION_FRAME_HEADER_SIZE) {
         return ESP_ERR_INVALID_SIZE;
     }
 
     encode_frame_length(data, required_size);
 
-    uint16_t offset = APP_FRAME_HEADER_SIZE;
+    uint16_t offset = APPLICATION_FRAME_HEADER_SIZE;
 
     data[offset++] = APPLICATION_MESSAGE_SYNC;
-    data[offset++] = 0;
+    data[offset++] = op;
 
     memcpy(&data[offset], &application_session.session_id,
            sizeof(application_session.session_id));
@@ -383,6 +443,7 @@ static esp_err_t application_decode_sync(raw_network_data_t *packet, int64_t *ti
     }
 
     if (packet->data[0] != APPLICATION_MESSAGE_SYNC
+        || packet->data[1] != APPLICATION_SYNC_OP_RESPONSE
         || memcmp(&packet->data[2], &application_session.session_id, 
             sizeof(application_session.session_id))) {
         return ESP_FAIL;
@@ -465,7 +526,7 @@ static esp_err_t application_encode_auth(
 
     *len = 0;
 
-    if (datasize < AUTH_PAYLOAD_SIZE + APP_FRAME_HEADER_SIZE) {
+    if (datasize < AUTH_PAYLOAD_SIZE + APPLICATION_FRAME_HEADER_SIZE) {
         return ESP_ERR_INVALID_SIZE;
     }
 
@@ -478,7 +539,7 @@ static esp_err_t application_encode_auth(
 
     encode_frame_length(data, AUTH_PAYLOAD_SIZE);
 
-    uint16_t offset = APP_FRAME_HEADER_SIZE;
+    uint16_t offset = APPLICATION_FRAME_HEADER_SIZE;
 
     data[offset++] = APPLICATION_MESSAGE_AUTH;
 
@@ -519,7 +580,7 @@ static void process_auth_timeout(int64_t now_us)
 }
 
 /* Main CSI data processing procedure */
-static esp_err_t process_csi_sample(raw_network_data_t *packet)
+static esp_err_t process_csi_sample(raw_network_data_t *packet, uint64_t *id)
 {
     if (!application_session.pending_csi) {
         return ESP_ERR_NOT_FOUND;
@@ -532,8 +593,12 @@ static esp_err_t process_csi_sample(raw_network_data_t *packet)
         application_session.pending_csi,
         packet->data,
         sizeof(packet->data),
-        &packet->len
+        &packet->len,
+        id
     );
+
+    if (err == ESP_OK)
+        id++;
 
     /* The serializer must have finished copying every
      * field before this buffer is returned to the pool.
@@ -556,22 +621,17 @@ static void release_csi(wifi_csi_measurement_t *sample)
 }
 
 /* Encodes the CSI sample into a binary network packet */
-static esp_err_t application_encode_csi(wifi_csi_measurement_t *sample, uint8_t *data, int datasize, int *len)
+static esp_err_t application_encode_csi(wifi_csi_measurement_t *sample, uint8_t *data, int datasize, int *len, const uint64_t *id)
 {
-    /* Packet format (size = 41-653 bytes + 4 byte header)
+    /* Packet format (size = 42-654 bytes + 4 byte header)
      * [payload_length:4]
      * [[cmd_type:1][cmd_op:1][session_id:4]]
-     * [time:8][id:8][mac:6][compensation_gain:4(float)]
+     * [time:8][id:8][mac:6][compensation_gain:4(float)][agc_gain:1][fft_gain:1]
      * [rssi:1][rate(5)+sig_mode(2)+cwb(1):1][mcs(7)+smoothing(1):1]
      * [not_sounding(1)+aggregation(2)+stbc(1)+fec_coding(1)+sgi(1):1]
      * [noise_floor:1][ampdu_cnt:1][channel(4)+secondary_channel(4):1]
      * [len:2][data:0-612]
      * */
-
-    #define CSI_FIXED_SIZE 41
-    #define CSI_MAX_DATA_SIZE 612
-    #define CSI_MAX_PACKET_SIZE \
-        (CSI_FIXED_SIZE + CSI_MAX_DATA_SIZE)
 
     if (sample == NULL || data == NULL || len == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -579,16 +639,15 @@ static esp_err_t application_encode_csi(wifi_csi_measurement_t *sample, uint8_t 
 
     *len = 0;
 
-    if (sample->len > CSI_MAX_DATA_SIZE) {
+    if (sample->len > CONFIG_CSI_MAX_LEN) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    if (datasize < CSI_FIXED_SIZE + APP_FRAME_HEADER_SIZE
-            + sample->len) {
+    if (datasize < CSI_FIXED_SIZE + APPLICATION_FRAME_HEADER_SIZE + sample->len) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    uint16_t offset = APP_FRAME_HEADER_SIZE;
+    uint16_t offset = APPLICATION_FRAME_HEADER_SIZE;
     /* [cmd_type:1] */
     data[offset++] = APPLICATION_MESSAGE_MEAS;
     /* [meas_type:1] */
@@ -600,36 +659,41 @@ static esp_err_t application_encode_csi(wifi_csi_measurement_t *sample, uint8_t 
     memcpy(&data[offset], &sample->timestamp_us, sizeof(sample->timestamp_us));
     offset += sizeof(sample->timestamp_us);
     /* [id:8] */
-    memcpy(&data[offset], &sample->id, sizeof(sample->id));
-    offset += sizeof(sample->id);
+    memcpy(&data[offset], id, sizeof(*id));
+    offset += sizeof(*id);
     /* [mac:6] */
     memcpy(&data[offset], &sample->mac, sizeof(sample->mac));
     offset += sizeof(sample->mac);
     /* [compensation_gain:4(float)] */
-    memcpy(&data[offset], &sample->compensation_gain, 
-            sizeof(sample->compensation_gain));
-    offset += sizeof(sample->compensation_gain);
+    memcpy(&data[offset], &sample->gain.compensation_gain, 
+            sizeof(sample->gain.compensation_gain));
+    offset += sizeof(sample->gain.compensation_gain);
+    /* [agc_gain:1] */
+    data[offset++] = sample->gain.agc_gain;
+    /* [fft_gain:1] */
+    data[offset++] = (uint8_t)(sample->gain.fft_gain);
     /* [rssi:1] */
     data[offset++] = sample->metadata.rssi;
     /* [rate(5)+sig_mode(2)+cwb(1):1] */
-    data[offset++] = (sample->metadata.rate << 3) 
-        + (sample->metadata.sig_mode << 1) + sample->metadata.cwb;
+    data[offset++] = ((sample->metadata.rate & 0x1F) << 3)
+        | ((sample->metadata.sig_mode & 0x03) << 1)
+        | (sample->metadata.cwb & 0x01);
     /* [mcs(7)+smoothing(1):1] */
-    data[offset++] = 
-        (sample->metadata.mcs << 1) + sample->metadata.smoothing;
+    data[offset++] = ((sample->metadata.mcs & 0x7F) << 1)
+        | (sample->metadata.smoothing & 0x01);
     /* [not_sounding(1)+aggregation(2)+stbc(1)+fec_coding(1)+sgi(1):1] */
-    data[offset++] = (sample->metadata.not_sounding << 5)
-        + (sample->metadata.aggregation << 3)
-        + (sample->metadata.stbc << 2)
-        + (sample->metadata.fec_coding << 1)
-        + sample->metadata.sgi;
+    data[offset++] = ((sample->metadata.not_sounding & 0x01) << 5)
+        | ((sample->metadata.aggregation & 0x03) << 3)
+        | ((sample->metadata.stbc & 0x01) << 2)
+        | ((sample->metadata.fec_coding & 0x01) << 1)
+        | (sample->metadata.sgi & 0x01);
     /* [noise_floor:1] */
     data[offset++] = sample->metadata.noise_floor;
     /* [ampdu_cnt:1] */
     data[offset++] = sample->metadata.ampdu_cnt;
     /* [channel(4)+secondary_channel(4):1] */
-    data[offset++] = (sample->metadata.channel << 4)
-        + sample->metadata.secondary_channel;
+    data[offset++] = ((sample->metadata.channel & 0x0F) << 4)
+        | (sample->metadata.secondary_channel & 0x0F);
     /* [len:2] */
     memcpy(&data[offset], &sample->len, sizeof(sample->len));
     offset += sizeof(sample->len);
@@ -638,7 +702,7 @@ static esp_err_t application_encode_csi(wifi_csi_measurement_t *sample, uint8_t 
     offset += sample->len;
 
     *len = offset;
-    encode_frame_length(data, *len - APP_FRAME_HEADER_SIZE);
+    encode_frame_length(data, *len - APPLICATION_FRAME_HEADER_SIZE);
 
     return ESP_OK;
 }
@@ -667,7 +731,7 @@ static void update_wifi_snapshots(void)
 }
 
 /* Main WiFi snapshot processing procedure */
-static esp_err_t process_wifi_snapshot(raw_network_data_t *packet)
+static esp_err_t process_wifi_snapshot(raw_network_data_t *packet, uint64_t *id)
 {
     if (!application_session.pending_snapshot) {
         return ESP_ERR_NOT_FOUND;
@@ -680,8 +744,12 @@ static esp_err_t process_wifi_snapshot(raw_network_data_t *packet)
         application_session.pending_snapshot,
         packet->data,
         sizeof(packet->data),
-        &packet->len
+        &packet->len,
+        id
     );
+
+    if (err == ESP_OK)
+        id++;
 
     /* The serializer must have finished copying every
      * field before this buffer is returned to the pool.
@@ -692,13 +760,15 @@ static esp_err_t process_wifi_snapshot(raw_network_data_t *packet)
     return err;
 }
 
-static esp_err_t application_encode_snapshot(wifi_snapshot_t *snapshot, uint8_t *data, int datasize, int *len)
+static esp_err_t application_encode_snapshot(wifi_snapshot_t *snapshot, uint8_t *data, int datasize, int *len, const uint64_t *id)
 {
-    enum {
-        SNAPSHOT_HEADER_SIZE = 24,
-        AP_FIXED_SIZE = 11,
-        MAX_AP_WIRE_SIZE = AP_FIXED_SIZE + MAX_SSID_LEN
-    };
+    /* Packet format (size = 24- + 4 byte header)
+     * [payload_length:4]
+     * [[cmd_type:1][cmd_op:1][session_id:4]]
+     * [time:8][id:8][count:2]
+     * [[bssid_i:6][rssi_i:1][channel_i(4)+channel_secondary_i(4):1][auth_mode_i:1]
+     * [pairwise_cipher_i:1][groupwise_cipher_i:1][flags:2][ssid_len_i:1][ssid_i:0-32]:0-844]
+     * */
 
     if (snapshot == NULL || data == NULL || len == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -706,56 +776,219 @@ static esp_err_t application_encode_snapshot(wifi_snapshot_t *snapshot, uint8_t 
 
     *len = 0;
 
-    if (snapshot->count > CONFIG_MAX_AP_NUMBER 
-        || datasize < SNAPSHOT_HEADER_SIZE
-        || datasize < SNAPSHOT_HEADER_SIZE + APP_FRAME_HEADER_SIZE
-            + snapshot->count * MAX_AP_WIRE_SIZE) {
+    /* size validation */
+    size_t required_size = APPLICATION_FRAME_HEADER_SIZE + SNAPSHOT_FIXED_SIZE;
+    for (uint16_t i = 0; i < snapshot->count; ++i) {
+        size_t ssid_len = strnlen(
+            (const char *)snapshot->records[i].ssid,
+            WIFI_SSID_MAX_LEN
+        );
+
+        required_size += SNAPSHOT_AP_FIXED_SIZE + ssid_len;
+    }
+
+    if ((size_t)datasize < required_size) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    uint16_t offset = APP_FRAME_HEADER_SIZE;
+    uint16_t offset = APPLICATION_FRAME_HEADER_SIZE;
 
+    /* [cmd_type:1] */
     data[offset++] = APPLICATION_MESSAGE_MEAS;
+    /* [cmd_op:1] */
     data[offset++] = APPLICATION_MESSAGE_MEAS_SNAPSHOT;
-
-    memcpy(&data[offset], &application_session.session_id, 4);
-    offset += 4;
-
-    memcpy(&data[offset], &snapshot->timestamp_us, 8);
-    offset += 8;
-
-    memcpy(&data[offset], &snapshot->id, 8);
-    offset += 8;
-
+    /* [session_id:4] */
+    memcpy(&data[offset], &application_session.session_id, sizeof(application_session.session_id));
+    offset += sizeof(application_session.session_id);
+    /* [time:8] */
+    memcpy(&data[offset], &snapshot->timestamp_us, sizeof(snapshot->timestamp_us));
+    offset += sizeof(snapshot->timestamp_us);
+    /* [id:8] */
+    memcpy(&data[offset], id, sizeof(*id));
+    offset += sizeof(*id);
+    /* [count:2] */
     uint16_t count = snapshot->count;
-    memcpy(&data[offset], &count, 2);
-    offset += 2;
-
+    memcpy(&data[offset], &count, sizeof(snapshot->count));
+    offset += sizeof(snapshot->count);
+    /* snapshots: 0-20 */
     for (uint16_t i = 0; i < count; ++i) {
         const wifi_ap_record_t *ap = &snapshot->records[i];
-
-        memcpy(&data[offset], ap->bssid, 6);
-        offset += 6;
-
+        /* [bssid_i:6] */
+        memcpy(&data[offset], ap->bssid, sizeof(ap->bssid));
+        offset += sizeof(ap->bssid);
+        /* [rssi_i:1] */
         data[offset++] = (uint8_t)ap->rssi;
-        data[offset++] = ap->primary;
-        data[offset++] = (uint8_t)ap->second;
-        data[offset++] = (uint8_t)ap->authmode;
-
+        /* [channel_i(4) + channel_secondary_i(4):1]*/
+        data[offset++] = ((ap->primary & 0x0F) << 4)
+            | ((uint8_t)ap->second & 0x0F);
+        /* [auth_mode_i:1] */
+        data[offset++] = application_encode_snapshot_authmode(ap->authmode);
+        /* [pairwise_cipher_i:1] */
+        data[offset++] = (uint8_t)application_encode_snapshot_cipher(ap->pairwise_cipher);
+        /* [group_cipher_i:1] */
+        data[offset++] = (uint8_t)application_encode_snapshot_cipher(ap->group_cipher);
+        /* [flags_i:2] */
+        uint16_t flags = application_encode_snapshot_flags(ap);
+        data[offset++] = (uint8_t)(flags & 0xFF);
+        data[offset++] = (uint8_t)(flags >> 8);
+        /* [ssid_len_i:1] */
         size_t ssid_len = strnlen(
-            (const char *)ap->ssid, MAX_SSID_LEN);
-
+            (const char *)ap->ssid, WIFI_SSID_MAX_LEN);
         data[offset++] = (uint8_t)ssid_len;
-
+        /* [ssid_i:0-32] */
         memcpy(&data[offset], ap->ssid, ssid_len);
         offset += ssid_len;
     }
 
     *len = offset;
     
-    encode_frame_length(data, *len - APP_FRAME_HEADER_SIZE);
+    encode_frame_length(data, *len - APPLICATION_FRAME_HEADER_SIZE);
 
     return ESP_OK;
+}
+
+/* A helper that encodes wifi security data into an inner representation */
+static uint8_t application_encode_snapshot_authmode(wifi_auth_mode_t authmode)
+{
+    enum {
+        WIFI_AUTH_OPEN              = 0u,
+        WIFI_AUTH_WEP               = 1u,
+        WIFI_AUTH_WPA_PSK           = 2u,
+        WIFI_AUTH_WPA2_PSK          = 3u,
+        WIFI_AUTH_WPA_WPA2_PSK      = 4u,
+        WIFI_AUTH_ENTERPRISE        = 5u,
+        WIFI_AUTH_WPA2_ENTERPRISE   = 6u,
+        WIFI_AUTH_WPA3_PSK          = 7u,
+        WIFI_AUTH_WPA2_WPA3_PSK     = 8u,
+        WIFI_AUTH_WAPI_PSK          = 9u,
+        WIFI_AUTH_OWE               = 10u,
+        WIFI_AUTH_WPA3_ENTERPRISE   = 11u,
+        WIFI_AUTH_WPA3_ENTERPRISE_192 = 12u,
+        WIFI_AUTH_UNKNOWN = 255u
+    };
+
+    switch (authmode) {
+        case WIFI_AUTH_OPEN:
+            return WIFI_AUTH_OPEN;
+
+        case WIFI_AUTH_WEP:
+            return WIFI_AUTH_WEP;
+
+        case WIFI_AUTH_WPA_PSK:
+            return WIFI_AUTH_WPA_PSK;
+
+        case WIFI_AUTH_WPA2_PSK:
+            return WIFI_AUTH_WPA2_PSK;
+
+        case WIFI_AUTH_WPA_WPA2_PSK:
+            return WIFI_AUTH_WPA_WPA2_PSK;
+
+        case WIFI_AUTH_ENTERPRISE:
+            return WIFI_AUTH_ENTERPRISE;
+
+        case WIFI_AUTH_WPA2_ENTERPRISE:
+            return WIFI_AUTH_WPA2_ENTERPRISE;
+
+        case WIFI_AUTH_WPA3_PSK:
+            return WIFI_AUTH_WPA3_PSK;
+
+        case WIFI_AUTH_WPA2_WPA3_PSK:
+            return WIFI_AUTH_WPA2_WPA3_PSK;
+
+        case WIFI_AUTH_WAPI_PSK:
+            return WIFI_AUTH_WAPI_PSK;
+
+        // case WIFI_AUTH_OWE:
+        //     return WIFI_AUTH_OWE;
+
+        // case WIFI_AUTH_WPA3_ENT_192:
+        //     return WIFI_AUTH_WPA3_ENTERPRISE_192;
+
+        case WIFI_AUTH_WPA3_ENTERPRISE:
+            return WIFI_AUTH_WPA3_ENTERPRISE;
+
+        default:
+            return WIFI_AUTH_UNKNOWN;
+    }
+}
+
+static application_cipher_t application_encode_snapshot_cipher(wifi_cipher_type_t cipher)
+{
+    enum {
+        APPLICATION_CIPHER_NONE          = 0x00,
+        APPLICATION_CIPHER_WEP40         = 0x01,
+        APPLICATION_CIPHER_WEP104        = 0x02,
+        APPLICATION_CIPHER_TKIP          = 0x03,
+        APPLICATION_CIPHER_CCMP           = 0x04,
+        APPLICATION_CIPHER_TKIP_CCMP     = 0x05,
+        APPLICATION_CIPHER_AES_CMAC128  = 0x06,
+        APPLICATION_CIPHER_SMS4         = 0x07,
+        APPLICATION_CIPHER_GCMP         = 0x08,
+        APPLICATION_CIPHER_GCMP256      = 0x09,
+        APPLICATION_CIPHER_AES_GMAC128  = 0x0A,
+        APPLICATION_CIPHER_AES_GMAC256  = 0x0B,
+        APPLICATION_CIPHER_UNKNOWN      = 0x0F,
+    };
+    switch (cipher) {
+        case WIFI_CIPHER_TYPE_NONE:
+            return APPLICATION_CIPHER_NONE;
+
+        case WIFI_CIPHER_TYPE_WEP40:
+            return APPLICATION_CIPHER_WEP40;
+
+        case WIFI_CIPHER_TYPE_WEP104:
+            return APPLICATION_CIPHER_WEP104;
+
+        case WIFI_CIPHER_TYPE_TKIP:
+            return APPLICATION_CIPHER_TKIP;
+
+        case WIFI_CIPHER_TYPE_CCMP:
+            return APPLICATION_CIPHER_CCMP;
+
+        case WIFI_CIPHER_TYPE_TKIP_CCMP:
+            return APPLICATION_CIPHER_TKIP_CCMP;
+
+        case WIFI_CIPHER_TYPE_AES_CMAC128:
+            return APPLICATION_CIPHER_AES_CMAC128;
+
+        case WIFI_CIPHER_TYPE_SMS4:
+            return APPLICATION_CIPHER_SMS4;
+
+        case WIFI_CIPHER_TYPE_GCMP:
+            return APPLICATION_CIPHER_GCMP;
+
+        case WIFI_CIPHER_TYPE_GCMP256:
+            return APPLICATION_CIPHER_GCMP256;
+
+        case WIFI_CIPHER_TYPE_AES_GMAC128:
+            return APPLICATION_CIPHER_AES_GMAC128;
+
+        case WIFI_CIPHER_TYPE_AES_GMAC256:
+            return APPLICATION_CIPHER_AES_GMAC256;
+
+        case WIFI_CIPHER_TYPE_UNKNOWN:
+        default:
+            return APPLICATION_CIPHER_UNKNOWN;
+    }
+}
+
+static uint16_t application_encode_snapshot_flags(const wifi_ap_record_t *ap)
+{
+    uint16_t flags = 0;
+
+    flags |= ap->phy_11b          ? APPLICATION_AP_FLAG_11B           : 0;
+    flags |= ap->phy_11g          ? APPLICATION_AP_FLAG_11G           : 0;
+    flags |= ap->phy_11n          ? APPLICATION_AP_FLAG_11N           : 0;
+    flags |= ap->phy_lr           ? APPLICATION_AP_FLAG_LR            : 0;
+    flags |= ap->phy_11a          ? APPLICATION_AP_FLAG_11A           : 0;
+    flags |= ap->phy_11ac         ? APPLICATION_AP_FLAG_11AC          : 0;
+    flags |= ap->phy_11ax         ? APPLICATION_AP_FLAG_11AX          : 0;
+    flags |= ap->wps              ? APPLICATION_AP_FLAG_WPS           : 0;
+    flags |= ap->ftm_responder    ? APPLICATION_AP_FLAG_FTM_RESPONDER : 0;
+    flags |= ap->ftm_initiator    ? APPLICATION_AP_FLAG_FTM_INITIATOR : 0;
+    flags |= ap->akm_dpp          ? APPLICATION_AP_FLAG_AKM_DPP       : 0;
+
+    return flags;
 }
 
 /* Releases snapshot back to the radar */
@@ -819,11 +1052,18 @@ static void release_mgmt(wifi_mgmt_measurement_t *sample)
     }
 }
 
-static esp_err_t application_encode_mgmt(wifi_mgmt_measurement_t *sample, uint8_t *data, int datasize, int *len)
+static esp_err_t application_encode_mgmt(wifi_mgmt_measurement_t *sample, uint8_t *data, int datasize, int *len, const uint64_t *id)
 {
-    enum {
-        MGMT_FIXED_SIZE = 56,
-    };
+    /* Packet format (size = 58-345 bytes + 4 byte header)
+     * [payload_length:4]
+     * [[cmd_type:1][cmd_op:1][session_id:4]]
+     * [time:8][id:8][type:1][receiver:6][transmitter:6][bssid:6]
+     * [frame_control:2][seq_num:2][reason_code:2][beacon_interval:2]
+     * [rssi:1][rate(5)+sig_mode(2)+cwb(1):1][mcs(7)+smoothing(1):1]
+     * [not_sounding(1)+aggregation(2)+stbc(1)+fec_coding(1)+sgi(1):1]
+     * [noise_floor:1][ampdu_cnt:1][channel(4)+secondary_channel(4):1]
+     * [ssid_len:1][ssid:0-32][rsn_len:1][rsn:0-255]
+     * */
 
     if (sample == NULL || data == NULL || len == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -831,13 +1071,13 @@ static esp_err_t application_encode_mgmt(wifi_mgmt_measurement_t *sample, uint8_
 
     *len = 0;
 
-    if (sample->ssid_len > WIFI_SSID_MAX_LEN ||
-        sample->rsn_len > WIFI_RSN_MAX_LEN) {
+    /* No RSN length check */
+    if (sample->ssid_len > WIFI_SSID_MAX_LEN) {
         return ESP_ERR_INVALID_SIZE;
     }
 
     const size_t required_size =
-        APP_FRAME_HEADER_SIZE +
+        APPLICATION_FRAME_HEADER_SIZE +
         MGMT_FIXED_SIZE +
         sample->ssid_len +
         sample->rsn_len;
@@ -846,77 +1086,84 @@ static esp_err_t application_encode_mgmt(wifi_mgmt_measurement_t *sample, uint8_
         return ESP_ERR_INVALID_SIZE;
     }
 
-    uint16_t offset = APP_FRAME_HEADER_SIZE;
-
+    uint16_t offset = APPLICATION_FRAME_HEADER_SIZE;
+    /* [cmd_type:1] */
     data[offset++] = APPLICATION_MESSAGE_MEAS;
+    /* [cmd_op:1] */
     data[offset++] = APPLICATION_MESSAGE_MEAS_MGMT;
-
-    memcpy(&data[offset], &application_session.session_id, 4);
-    offset += 4;
-
-    memcpy(&data[offset], &sample->timestamp_us, 8);
-    offset += 8;
-
-    memcpy(&data[offset], &sample->id, 8);
-    offset += 8;
-
+    /* [session_id:4] */
+    memcpy(&data[offset], &application_session.session_id, sizeof(application_session.session_id));
+    offset += sizeof(application_session.session_id);
+    /* [time:8] */
+    memcpy(&data[offset], &sample->timestamp_us, sizeof(sample->timestamp_us));
+    offset += sizeof(sample->timestamp_us);
+    /* [id:8] */
+    memcpy(&data[offset], id, sizeof(*id));
+    offset += sizeof(*id);
+    /* [type:1] */
     data[offset++] = (uint8_t)sample->type;
-
-    memcpy(&data[offset], sample->receiver, 6);
-    offset += 6;
-
-    memcpy(&data[offset], sample->transmitter, 6);
-    offset += 6;
-
-    memcpy(&data[offset], sample->bssid, 6);
-    offset += 6;
-
-    memcpy(&data[offset], &sample->frame_control, 2);
-    offset += 2;
-
-    memcpy(&data[offset], &sample->sequence_number, 2);
-    offset += 2;
-
-    memcpy(&data[offset], &sample->reason_code, 2);
-    offset += 2;
-
-    memcpy(&data[offset], &sample->beacon_interval, 2);
-    offset += 2;
-
-    /* SSID */
+    /* [receiver:6] */
+    memcpy(&data[offset], sample->receiver, sizeof(sample->receiver));
+    offset += sizeof(sample->receiver);
+    /* [transmitter:6] */
+    memcpy(&data[offset], sample->transmitter, sizeof(sample->transmitter));
+    offset += sizeof(sample->transmitter);
+    /* [bssid:6] */
+    memcpy(&data[offset], sample->bssid, sizeof(sample->bssid));
+    offset += sizeof(sample->bssid);
+    /* [frame_control:2] */
+    memcpy(&data[offset], &sample->frame_control, sizeof(sample->frame_control));
+    offset += sizeof(sample->frame_control);
+    /* [seq_num:2] */
+    memcpy(&data[offset], &sample->sequence_number, sizeof(sample->sequence_number));
+    offset += sizeof(sample->sequence_number);
+    /* [reason_code:2] */
+    memcpy(&data[offset], &sample->reason_code, sizeof(sample->reason_code));
+    offset += sizeof(sample->reason_code);
+    /* [beacon_interval:2] */
+    memcpy(&data[offset], &sample->beacon_interval, sizeof(sample->beacon_interval));
+    offset += sizeof(sample->beacon_interval);
+    /* [rssi:1] */
+    data[offset++] = sample->metadata.rssi;
+    /* [rate(5)+sig_mode(2)+cwb(1):1] */
+    data[offset++] = ((sample->metadata.rate & 0x1F) << 3)
+        | ((sample->metadata.sig_mode & 0x03) << 1)
+        | (sample->metadata.cwb & 0x01);
+    /* [mcs(7)+smoothing(1):1] */
+    data[offset++] = ((sample->metadata.mcs & 0x7F) << 1)
+        | (sample->metadata.smoothing & 0x01);
+    /* [not_sounding(1)+aggregation(2)+stbc(1)+fec_coding(1)+sgi(1):1] */
+    data[offset++] = ((sample->metadata.not_sounding & 0x01) << 5)
+        | ((sample->metadata.aggregation & 0x03) << 3)
+        | ((sample->metadata.stbc & 0x01) << 2)
+        | ((sample->metadata.fec_coding & 0x01) << 1)
+        | (sample->metadata.sgi & 0x01);
+    /* [noise_floor:1] */
+    data[offset++] = sample->metadata.noise_floor;
+    /* [ampdu_cnt:1] */
+    data[offset++] = sample->metadata.ampdu_cnt;
+    /* [channel(4)+secondary_channel(4):1] */
+    data[offset++] = ((sample->metadata.channel & 0x0F) << 4)
+        | (sample->metadata.secondary_channel & 0x0F);
+    /* [ssid_len:1] */
     data[offset++] = sample->ssid_len;
-
+    /* [ssid:0-32] */
     memcpy(&data[offset], sample->ssid, sample->ssid_len);
     offset += sample->ssid_len;
-
-    /* RSN */
-    data[offset++] = (uint8_t)(sample->rsn_original_len);
-    data[offset++] = (uint8_t)(sample->rsn_original_len >> 8);
-
-    data[offset++] = sample->rsn_truncated ? 1 : 0;
+    /* [rsn_len:1] */
     data[offset++] = sample->rsn_len;
-
+    /* [rsn:0-255] */
     memcpy(&data[offset], sample->rsn, sample->rsn_len);
     offset += sample->rsn_len;
 
-    /*
-     * RX metadata:
-     */
-    /* [rssi:1][channel(4)+secondary_channel(4):1] */
-    data[offset++] = (uint8_t)sample->rssi;
-    data[offset++] = sample->channels;
-
     *len = offset;
 
-    encode_frame_length(
-        data,
-        *len - APP_FRAME_HEADER_SIZE
-    );
+    encode_frame_length(data, *len - APPLICATION_FRAME_HEADER_SIZE);
 
     return ESP_OK;
 }
 
-static esp_err_t process_mgmt_sample(raw_network_data_t *packet)
+static esp_err_t process_mgmt_sample(raw_network_data_t *packet, uint64_t *id)
 {
     if (application_session.pending_mgmt == NULL) {
         return ESP_ERR_NOT_FOUND;
@@ -926,8 +1173,12 @@ static esp_err_t process_mgmt_sample(raw_network_data_t *packet)
         application_session.pending_mgmt,
         packet->data,
         sizeof(packet->data),
-        &packet->len
+        &packet->len,
+        id
     );
+
+    if (err == ESP_OK)
+        id++;
 
     release_mgmt(application_session.pending_mgmt);
     application_session.pending_mgmt = NULL;

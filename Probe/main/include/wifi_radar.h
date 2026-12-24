@@ -8,7 +8,9 @@
  * */
 #define CONFIG_CSI_MAX_LEN  612
 #define WIFI_SSID_MAX_LEN   32
-#define WIFI_RSN_MAX_LEN    64
+
+/* Without 0x30 ID byte and length byte */
+#define WIFI_RSN_MAX_LEN    255
 
 /* Maximum amount of APs to detect during a scan */
 #define CONFIG_MAX_AP_NUMBER 20
@@ -20,7 +22,7 @@ typedef enum {
 } wifi_op_t;
 
 typedef enum {
-    WIFI_MGMT_BEACON,
+    WIFI_MGMT_BEACON = 0,
     WIFI_MGMT_DEAUTH,
     WIFI_MGMT_DISASSOC,
     WIFI_MGMT_PROBE_REQ,
@@ -43,26 +45,29 @@ typedef struct {
 
 typedef struct {
     int64_t timestamp_us;
-    uint64_t id;
     uint16_t count; 
     wifi_ap_record_t records[CONFIG_MAX_AP_NUMBER];
 } wifi_snapshot_t;
 
 /* Wi-Fi CSI */
 typedef struct {
+    float compensation_gain;
+    uint8_t agc_gain;
+    int8_t fft_gain;
+} csi_gain_t;
+
+typedef struct {
     int64_t timestamp_us;
-    uint64_t id;
     wifi_pkt_rx_ctrl_t metadata;
     uint8_t mac[6];
-    float compensation_gain;
+    csi_gain_t gain;
     uint16_t len;
     uint8_t data[CONFIG_CSI_MAX_LEN];
 } wifi_csi_measurement_t;
 
-/* Wi-Fi beacons */
+/* Wi-Fi mgmt */
 typedef struct {
     int64_t timestamp_us;
-    uint64_t id;
 
     wifi_mgmt_type_t type;
 
@@ -79,12 +84,9 @@ typedef struct {
     uint8_t ssid[WIFI_SSID_MAX_LEN];
 
     uint8_t rsn_len;
-    uint16_t rsn_original_len;
-    bool rsn_truncated;
     uint8_t rsn[WIFI_RSN_MAX_LEN];
 
-    int8_t rssi;
-    uint8_t channels;
+    wifi_pkt_rx_ctrl_t metadata;
 
 } wifi_mgmt_measurement_t;
 

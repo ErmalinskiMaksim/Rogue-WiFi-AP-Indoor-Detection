@@ -1,25 +1,27 @@
 #ifndef ROGUE_DETECTION_ENGINE_H
 #define ROGUE_DETECTION_ENGINE_H
 
-#include "RogueAnalysis.h"
 #include "AnalyzerManager.h"
-#include "PositioningEngine.h"
+#include "ApStatusEstimate.h"
+#include "ProfilerManager.h"
+#include "RogueInterpreter.h"
+
+using ApStatusQueueView = std::reference_wrapper<ApStatusQueue>;
 
 class RogueDetectionEngine {
 public:
-    explicit RogueDetectionEngine(
-        AnalyzerManager manager
-    );
-    //
-    // std::vector<RogueAssessment> analyze(
-    //     const ObservationManager& observations,
-    //     const PositioningEngine& positioning,
-    //     Timestamp now
-    // );
+    explicit RogueDetectionEngine(ApStatusQueueView);
+
+    void runPipeline(const MeasurementEnvelope&);
 
 private:
-    AnalyzerManager m_analyzers;
-    // RogueInterpreter m_interpreter;
+    ProfilerManager m_profilerManager;
+    AnalyzerManager m_analyzerManager;
+    RogueInterpreter m_interpreter;
+
+    ApStatusQueueView r_outputQueue;
+
+    uint64_t m_generation;
 };
 
 #endif

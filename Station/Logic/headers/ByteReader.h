@@ -16,9 +16,11 @@ enum class Result {
     ProcessingError
 };
 
+using ByteData = std::span<const uint8_t>;
+
 class Reader {
 public:
-    explicit Reader(std::span<const uint8_t> data);
+    explicit Reader(ByteData data);
 
     size_t remaining() const noexcept;
 
@@ -41,7 +43,7 @@ public:
     bool readString(std::string&, size_t) noexcept;
 
 private:
-    std::span<const uint8_t> m_data;
+    ByteData m_data;
     size_t m_offset;
 };
 

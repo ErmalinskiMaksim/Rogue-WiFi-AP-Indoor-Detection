@@ -1,8 +1,8 @@
 #include "GuiWorker.h"
 
-GuiWorker::GuiWorker(ApPositionQueue& pq, ApStatusQueue& sq, AnchorConnectionQueue& cq
+GuiWorker::GuiWorker(AnchorConnectionQueue& cq, ApPositionQueue& pq, ApStatusQueue& sq 
         , int argc, char** argv)
-    : m_workingThread(argc, argv)
+    : m_worker(argc, argv)
     , m_gui(pq, sq, cq)
 {
     m_gui.setWindowTitle("Station - GUI Test");
@@ -11,5 +11,5 @@ GuiWorker::GuiWorker(ApPositionQueue& pq, ApStatusQueue& sq, AnchorConnectionQue
 }
 
 int GuiWorker::run() {
-    return m_workingThread.exec();
+    return m_worker.exec();
 }

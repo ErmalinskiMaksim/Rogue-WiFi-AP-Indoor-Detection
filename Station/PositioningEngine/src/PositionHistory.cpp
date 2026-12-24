@@ -5,7 +5,7 @@ PositionHistoryManager::PositionHistoryManager(Config cfg)
 {}
 
 /* Removes old position estimates */
-void PositionHistoryManager::pruneOldHistory(Timestamp now) noexcept {
+void PositionHistoryManager::pruneOldHistory(WallTimestamp now) noexcept {
 
     if (!m_history.empty()) {
         const auto cutoff = now - m_config.retention;
@@ -19,7 +19,7 @@ void PositionHistoryManager::pruneOldHistory(Timestamp now) noexcept {
 
 /* Adds a new position estimate */
 bool PositionHistoryManager::addPositionEstimate(
-        PositionEstimate estimate, Timestamp now) {
+        PositionEstimate estimate, WallTimestamp now) {
 
     pruneOldHistory(now);
 

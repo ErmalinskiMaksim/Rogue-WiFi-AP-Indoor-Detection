@@ -1,13 +1,15 @@
 #include "ApplicationSession.h"
+#include "AnchorConnectionState.h"
 #include "Common.h"
+#include "Protocol.h"
 #include <algorithm>
 
-ApplicationSession::ApplicationSession(MeasurementQueue& queue)
+ApplicationSession::ApplicationSession(MeasurementQueueView dq, AnchorConnectionQueueView mq)
     : m_sessionId(0)
     , m_state(State::AwaitingAuth)
-    , m_queue(queue)
-{
-}
+    , r_dataQueue(dq)
+    , r_metadataQueue(mq)
+{}
 
 Result ApplicationSession::process(PacketView packet, const SendFunction& send)
 {
@@ -33,7 +35,25 @@ Result ApplicationSession::process(PacketView packet, const SendFunction& send)
 }
 
 void ApplicationSession::close() noexcept {
+    if (m_state == State::Closed)
+        return;
+
+    const bool wasActive = m_state == State::Active;
+    const auto sessionId = m_sessionId;
+
     m_state = State::Closed;
+
+    if (wasActive) {
+        auto result = r_metadataQueue.get().push({
+            .probe_id = sessionId,
+            .state = AnchorConnectionState::Disconnected
+        });
+
+        if (!result) {
+            // TODO: throw maybe
+        }
+    }
+
     m_sessionId = 0;
 }
 
@@ -58,8 +78,8 @@ Result ApplicationSession::processAuth(
     Mac probe_mac;
     std::copy(packet.begin() + 1, packet.end(), probe_mac.begin());
 
-    MacHash hash;
-    const auto session_id = static_cast<uint32_t>(hash(probe_mac) & 0xffffff);
+    // TODO: replace with uint64
+    const auto session_id = static_cast<AnchorId>(MacHash{}(probe_mac) & 0xffffff);
 
     Packet response;
     response.reserve(5);
@@ -72,50 +92,79 @@ Result ApplicationSession::processAuth(
     send(std::move(response));
 
     m_state = State::Active;
+    publishConnectionState(AnchorConnectionState::Connected);
 
     return Result::Success;
 }
 
-Result ApplicationSession::processSync(
-    PacketView packet,
-    const SendFunction& send)
+Result ApplicationSession::processSync(PacketView packet, const SendFunction& send)
 {
     if (m_state != State::Active)
         return Result::InvalidState;
 
-    // [type:1][operation:1][session_id:4][timestamp:8]
+    // [type:1][operation:1][session_id:4][timestamp or RTT:8]
     if (packet.size() != 14)
         return Result::InvalidPacket;
 
     const auto received_at = Clock::now();
+    const auto station_wall = SystemClock::now();
 
-    if (packet[1] != 0)
-        return Result::InvalidPacket;
-
-    const uint32_t session =
-        decodeU32LE(packet, 2);
-
+    const AnchorId session = decodeU32LE(packet, 2);
     if (session != m_sessionId)
         return Result::InvalidSession;
 
-    const auto sent_at = Clock::now();
+    // TODO: improve this attrocious switch
+    switch(packet[1]) {
+        case SYNC_OP_REQUEST: {
+            m_sync.probe_timestamp_us = decode64LE(packet, 6);
+            m_sync.station_unix_us = toUnixMicroseconds(station_wall);
+            m_sync.pending = true;
+            m_sync.state = SyncState::WaitingForReport;
 
-    const auto delta_us =
-        std::chrono::duration_cast<MSec>(sent_at - received_at).count();
+            const auto sent_at = Clock::now();
 
-    Packet response;
-    response.reserve(14);
+            const auto delta_us =
+                std::chrono::duration_cast<USec>(sent_at - received_at).count();
 
-    response.push_back(MSG_SYNC);
-    response.push_back(0);
+            Packet response;
+            response.reserve(14);
 
-    appendU32LE(response, m_sessionId);
-    appendU64LE(
-        response,
-        static_cast<uint64_t>(delta_us)
-    );
+            response.push_back(MSG_SYNC);
+            response.push_back(SYNC_OP_RESPONSE);
 
-    send(std::move(response));
+            appendU32LE(response, m_sessionId);
+            append64LE(response, delta_us);
+
+            send(std::move(response));
+
+            break;
+        }
+        case SYNC_OP_REPORT: {
+            if (!m_sync.pending)
+                return Result::InvalidState;
+            const int64_t rtt_us = decode64LE(packet, 6);
+
+            if (rtt_us < 0)
+                return Result::InvalidPacket;
+
+            // Estimate probe<->station clock offset.
+            m_probeClock.unix_offset_us =
+                m_sync.station_unix_us -
+                m_sync.probe_timestamp_us -
+                rtt_us / 2;
+            // TODO: rtt/2 is not a perfect metric;
+            // probably keep an average RTT to remove outliers
+
+            m_probeClock.rtt_us = rtt_us;
+            m_probeClock.synchronized = true;
+            m_sync.state = SyncState::Idle;
+
+            m_sync.pending = false;
+            break;
+        }
+        default:
+            return Result::InvalidPacket;
+    }
 
     return Result::Success;
 }
@@ -126,27 +175,52 @@ Result ApplicationSession::processMeasurement(
     if (m_state != State::Active)
         return Result::InvalidState;
 
-    Measurement measurement;
+    MeasurementEnvelope envelope {
+        .captured_at_us = 0, // will be parsed
+        .captured_at_utc{}, // will be determined
+        .id = 0, // will be parsed
+        .received_at = Clock::now(),
+        .received_at_utc = SystemClock::now(),
+        .probe_id = m_sessionId,
+        .measurement = Measurement{}, // will be parsed
+    };
 
-    const Result result =
+    auto result = 
         ApplicationProtocol::parseMeasurement(
             m_sessionId,
             packet,
-            measurement
-        );
+            envelope
+    );
 
     if (result != Result::Success)
         return result;
 
-    MeasurementEnvelope envelope {
-        .probe_id = m_sessionId,
-        .received_at = Clock::now(),
-        .received_at_utc = SystemClock::now(),
-        .measurement = std::move(measurement),
-    };
+    if (auto utc = probeTimeToUnix(envelope.captured_at_us)) {
+        envelope.captured_at_utc = *utc;
+    } else {
+        return Result::ProcessingError;
+    }
 
-    if (!m_queue.push(std::move(envelope)))
+    return publishMeasurement(std::move(envelope));
+}
+
+Result ApplicationSession::publishConnectionState(AnchorConnectionState state) {
+    if(!r_metadataQueue.get().push({ .probe_id = m_sessionId, .state = state}))
         return Result::ProcessingError;
 
     return Result::Success;
+}
+
+Result ApplicationSession::publishMeasurement(MeasurementEnvelope&& envelope) {
+    if (!r_dataQueue.get().push(std::move(envelope)))
+        return Result::ProcessingError;
+
+    return Result::Success;
+} 
+
+std::optional<WallTimestamp> ApplicationSession::probeTimeToUnix(ProbeTimestamp us) const {
+    if (!m_probeClock.synchronized)
+        return std::nullopt;
+
+    return fromUnixMicroseconds(us + m_probeClock.unix_offset_us);
 }

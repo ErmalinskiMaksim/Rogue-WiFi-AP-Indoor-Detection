@@ -6,13 +6,13 @@
 
 class GuiWorker {
 public:
-    explicit GuiWorker(ApPositionQueue&, ApStatusQueue&, AnchorConnectionQueue&
+    explicit GuiWorker(AnchorConnectionQueue&, ApPositionQueue&, ApStatusQueue&
             , int, char**);
 
     int run();
 
 private:
-    QApplication m_workingThread;
+    QApplication m_worker;
     GuiEngine m_gui;
 };
 

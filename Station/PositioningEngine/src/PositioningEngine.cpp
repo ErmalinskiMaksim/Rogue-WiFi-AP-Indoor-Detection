@@ -2,106 +2,115 @@
 #include "PositionTrilaterator.h"
 #include "DistanceEstimator.h"
 
-#include <algorithm>
 
-PositioningEngine::AccessPointState::AccessPointState(
-    Mac mac,
-    const AnchorList& anchor_configs,
-    RssiFilterConfig rssi_config,
-    PositionHistoryManager::Config history_config)
+PositioningEngine::AccessPointState::AccessPointState(Mac mac, PositionHistoryManager::Config history_config)
     : bssid{mac}
-    , anchors{
-        AnchorState{anchor_configs[0].probe_id, RssiProcessor{rssi_config}},
-        AnchorState{anchor_configs[1].probe_id, RssiProcessor{rssi_config}},
-        AnchorState{anchor_configs[2].probe_id, RssiProcessor{rssi_config}}
-    }
     , history{std::move(history_config)}
 {}
 
-PositioningEngine::PositioningEngine(Config config, AnchorList anchors)
-    : m_config(config)
-    , m_anchors(std::move(anchors))
-{
-    auto sz = m_anchors.size();
-    if (m_config.anchor_count != sz)
-        throw std::invalid_argument("Invalid anchor count");
+PositioningEngine::PositioningEngine(ApPositionQueueView output)
+    : r_outputQueue(output)
+    , m_config(Config{})
+{}
 
-    for (auto i = 0uz; i < sz; ++i) {
-        for (auto j = i + 1; j < sz; ++j) {
-            if (m_anchors[i].probe_id == m_anchors[j].probe_id)
-                throw std::invalid_argument("Duplicate anchor ID");
-        }
-    }
+bool PositioningEngine::addAnchor(AnchorConfig anchor) {
+    return m_anchors.emplace(anchor.probe_id, std::move(anchor)).second;
 }
 
-void PositioningEngine::addMeasurement(
-    AnchorID probeID, const WifiAccessPoint& ap, Timestamp receivedAt) {
+bool PositioningEngine::removeAnchor(AnchorId id) {
+    return m_anchors.erase(id) != 0;
+}
 
-    auto idComp = [probeID](const auto& anchor) {
-            return anchor.probe_id == probeID;
-    };
+bool PositioningEngine::ready() const noexcept {
+    return m_anchors.size() >= m_config.min_anchors;
+}
 
-    // Check whether the anchor is registered.
-    auto anchor = std::find_if(m_anchors.begin(), m_anchors.end(), idComp);
+size_t PositioningEngine::anchorCount() const noexcept {
+    return m_anchors.size();
+}
+
+void PositioningEngine::addMeasurement(AnchorId probeID, const ApObservation& ap, WallTimestamp receivedAt) {
+    auto anchor = m_anchors.find(probeID);
+
     if (anchor == m_anchors.end())
         return;
 
-    // Find or create AP record.
     auto [it, inserted] = m_accessPoints.try_emplace(
-            ap.bssid
-        ,   ap.bssid
-        ,   m_anchors
-        ,   m_config.rssi
-        ,   m_config.history
+        ap.bssid,
+        ap.bssid,
+        m_config.history
     );
-    auto& apAnchors = it->second.anchors;
 
-    // Initialize AP record only once.
-    if (inserted) {
-        for (size_t i = 0; i < m_anchors.size(); ++i) {
-            apAnchors[i].probe_id = m_anchors[i].probe_id;
-        }
-    }
+    auto& apState = it->second;
 
-    // Find corresponding anchor.
-    auto anchor_it = std::find_if(apAnchors.begin(), apAnchors.end(), idComp);
-    if (anchor_it == apAnchors.end())
-        return;
+    auto [processor, _] = apState.anchors.try_emplace(
+        probeID,
+        m_config.rssi
+    );
 
-    // Store measurement.
-    anchor_it->processor.addSample(receivedAt, ap.rssi);
-    anchor_it->processor.pruneOldSamples(
-            receivedAt - m_config.window_duration);
+    processor->second.addSample(receivedAt, ap.rx.rssi);
+
+    processor->second.pruneOldSamples(
+        receivedAt - m_config.window_duration
+    );
 }
 
 std::optional<PositionEstimate>
-PositioningEngine::calculatePosition(const AccessPointState& ap, Timestamp now) {
+PositioningEngine::calculatePosition(
+    const AccessPointState& ap,
+    WallTimestamp now
+) {
+    if (!ready())
+        return std::nullopt;
+
     Trilaterator::AnchorTriplet inputs{};
 
-    for (size_t i = 0; i < m_anchors.size(); ++i) {
-        const auto& anchor = m_anchors[i];
-        const auto& processor = ap.anchors[i].processor;
+    size_t index = 0;
 
-        auto rssi = processor.filterRssi(m_config.min_samples_per_anchor);
+    // TODO: improve selection
+    for (const auto& [id, anchor] : m_anchors) {
+        if (index >= inputs.size())
+            break;
+
+        auto processor = ap.anchors.find(id);
+
+        if (processor == ap.anchors.end())
+            return std::nullopt;
+
+        auto rssi = processor->second.filterRssi(
+            m_config.min_samples_per_anchor
+        );
+
         if (!rssi)
             return std::nullopt;
 
         auto distance = PathLossEstimator::estimateDistance({
-            rssi->value, anchor.rssi_at_1m, anchor.path_loss_exponent});
+            rssi->value,
+            anchor.rssi_at_1m,
+            anchor.path_loss_exponent
+        });
+
         if (!distance)
             return std::nullopt;
 
-        auto weight = processor.calculateDistanceWeight(
-            rssi->variance, *distance, anchor.path_loss_exponent);
+        auto weight = processor->second.calculateDistanceWeight(
+            rssi->variance,
+            *distance,
+            anchor.path_loss_exponent
+        );
 
-        inputs[i] = TrilaterationAnchor {
+        inputs[index++] = TrilaterationAnchor{
             .pos = anchor.pos,
             .distance = *distance,
             .weight = weight
         };
     }
 
+    if (index != inputs.size())
+        return std::nullopt;
+
     auto result = Trilaterator::calculate(inputs);
+
     if (!result || !result->valid)
         return std::nullopt;
 
@@ -113,9 +122,8 @@ PositioningEngine::calculatePosition(const AccessPointState& ap, Timestamp now) 
     };
 }
 
-std::vector<PositionEstimate>
-PositioningEngine::updatePositions(Timestamp now) {
-    std::vector<PositionEstimate> results;
+void PositioningEngine::updatePositions(WallTimestamp now) {
+    auto& output = r_outputQueue.get();
 
     for (auto& [key, ap] : m_accessPoints) {
         auto estimate = calculatePosition(ap, now);
@@ -126,8 +134,6 @@ PositioningEngine::updatePositions(Timestamp now) {
         if (!ap.history.addPositionEstimate(*estimate, now))
             continue;
 
-        results.push_back(std::move(*estimate));
+        output.push(std::move(*estimate));
     }
-
-    return results;
 }

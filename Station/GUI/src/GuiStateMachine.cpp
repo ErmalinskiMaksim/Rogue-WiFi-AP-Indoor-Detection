@@ -10,7 +10,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 
-ConfigurationStateWidget::ConfigurationStateWidget(
+GuiConfigStateWidget::GuiConfigStateWidget(
     GuiConfigModel& model,
     QWidget* parent
 )
@@ -51,49 +51,49 @@ ConfigurationStateWidget::ConfigurationStateWidget(
         m_mapPanel,
         &GuiMapWidget::imageClicked,
         this,
-        &ConfigurationStateWidget::onImageClicked
+        &GuiConfigStateWidget::onImageClicked
     );
 
     connect(
         m_selectImageButton,
         &QPushButton::clicked,
         this,
-        &ConfigurationStateWidget::selectImage
+        &GuiConfigStateWidget::selectImage
     );
 
     connect(
         m_clearButton,
         &QPushButton::clicked,
         this,
-        &ConfigurationStateWidget::clearAnchors
+        &GuiConfigStateWidget::clearAnchors
     );
 
     connect(
         m_runButton,
         &QPushButton::clicked,
         this,
-        &ConfigurationStateWidget::onRunClicked
+        &GuiConfigStateWidget::onRunClicked
     );
 
     connect(
         m_length,
         &QLineEdit::textChanged,
         this,
-        &ConfigurationStateWidget::updateRunButton
+        &GuiConfigStateWidget::updateRunButton
     );
 
     connect(
         m_width,
         &QLineEdit::textChanged,
         this,
-        &ConfigurationStateWidget::updateRunButton
+        &GuiConfigStateWidget::updateRunButton
     );
 
     updateRunButton();
 }
 
 /* Updates the state of the 'Run' button. */
-void ConfigurationStateWidget::updateRunButton() {
+void GuiConfigStateWidget::updateRunButton() {
     bool validLength = false;
     bool validWidth = false;
 
@@ -110,7 +110,7 @@ void ConfigurationStateWidget::updateRunButton() {
 }
 
 /* 'Select Map Image' button */
-void ConfigurationStateWidget::selectImage() {
+void GuiConfigStateWidget::selectImage() {
     QString path = QFileDialog::getOpenFileName(
         this, "Select Map Image", QString(), "Images (*.png *.jpg *.jpeg *.bmp)");
 
@@ -132,7 +132,7 @@ void ConfigurationStateWidget::selectImage() {
 }
 
 /* Puts a mark in a map */
-void ConfigurationStateWidget::onImageClicked(const QPointF& position) {
+void GuiConfigStateWidget::onImageClicked(const QPointF& position) {
     m_mapPanel->setAnchorPreview(position);
 
     GuiAnchorDialogWidget dialog(this);
@@ -143,8 +143,9 @@ void ConfigurationStateWidget::onImageClicked(const QPointF& position) {
     }
 
     auto mac = dialog.macAddress();
-
-    if (!mac || !(p_model->addAnchor(*mac, position))) {
+    // TODO: same as in application session
+    auto id = static_cast<AnchorId>(MacHash{}(*mac) & 0xffffff);
+    if (!mac || !(p_model->addAnchor(id, position))) {
         m_mapPanel->clearAnchorPreview();
         return;
     }
@@ -155,7 +156,7 @@ void ConfigurationStateWidget::onImageClicked(const QPointF& position) {
     updateRunButton();
 }
 /* Clears the map */
-void ConfigurationStateWidget::clearAnchors() {
+void GuiConfigStateWidget::clearAnchors() {
     p_model->clearAnchors();
 
     m_mapPanel->clearAnchors();
@@ -164,14 +165,14 @@ void ConfigurationStateWidget::clearAnchors() {
 }
 
 /* Changes state to steady if config is finished */
-void ConfigurationStateWidget::onRunClicked() {
+void GuiConfigStateWidget::onRunClicked() {
     if (!p_model->isValid())
         return;
 
     emit configurationCompleted(p_model->configuration());
 }
 
-SteadyStateWidget::SteadyStateWidget(
+GuiSteadyStateWidget::GuiSteadyStateWidget(
     const GuiModel& model,
     const GuiConfigModel& cfgModel,
     QWidget* parent
@@ -192,12 +193,12 @@ SteadyStateWidget::SteadyStateWidget(
         m_mapPanel,
         &GuiMapWidget::apClicked,
         this,
-        &SteadyStateWidget::onApSelected
+        &GuiSteadyStateWidget::onApSelected
     );
 }
 
 /* Configures map image and dimensions. */
-void SteadyStateWidget::initialize(const GuiConfigModel::Config& config) {
+void GuiSteadyStateWidget::initialize(const GuiConfigModel::Config& config) {
     QImage image(config.imagePath);
 
     m_mapPanel->setImage(image);
@@ -206,7 +207,7 @@ void SteadyStateWidget::initialize(const GuiConfigModel::Config& config) {
 }
 
 /* Refreshes APs and anchors */
-void SteadyStateWidget::refresh() {
+void GuiSteadyStateWidget::refresh() {
     m_mapPanel->setAnchors(p_cfgModel->anchors());
     m_mapPanel->setAps(p_model->aps());
 
@@ -217,7 +218,7 @@ void SteadyStateWidget::refresh() {
 }
 
 /* GuiAnchor select logic. Displays rogue detection results when clicked. */
-void SteadyStateWidget::onApSelected(GuiApID id) {
+void GuiSteadyStateWidget::onApSelected(GuiApID id) {
     m_selectedGuiApId = id;
 
     const GuiApData* ap = p_model->findAp(id);

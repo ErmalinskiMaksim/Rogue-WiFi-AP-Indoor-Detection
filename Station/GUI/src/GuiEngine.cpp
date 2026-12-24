@@ -24,8 +24,8 @@ GuiEngine::GuiEngine(
     );
 
     // states
-    m_configWidget = new ConfigurationStateWidget(m_configModel, this);
-    m_steadyWidget = new SteadyStateWidget(m_model, m_configModel, this);
+    m_configWidget = new GuiConfigStateWidget(m_configModel, this);
+    m_steadyWidget = new GuiSteadyStateWidget(m_model, m_configModel, this);
 
     // widget
     m_stack = new QStackedWidget(this);
@@ -37,7 +37,7 @@ GuiEngine::GuiEngine(
 
     connect(
         m_configWidget,
-        &ConfigurationStateWidget::configurationCompleted,
+        &GuiConfigStateWidget::configurationCompleted,
         this,
         &GuiEngine::enterSteadyState
     );

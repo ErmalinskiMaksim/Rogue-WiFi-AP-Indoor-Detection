@@ -7,4 +7,5 @@ Probe/main/certs/
 Probe/main/wifi.creds
 Station/build/
 Station/.cache/
+Station/certs/
 .clangd

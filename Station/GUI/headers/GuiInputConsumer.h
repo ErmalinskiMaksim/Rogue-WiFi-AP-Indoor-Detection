@@ -19,23 +19,6 @@ public:
     bool processMessages();
 
 private:
-    template <typename Queue, typename Handler>
-    bool processQueue(Queue& queue, Handler handler, size_t limit) {
-        bool processed = false;
-
-        while (limit-- > 0) {
-            auto message = queue.tryPop();
-
-            if (!message)
-                break;
-
-            handler(*message);
-            processed = true;
-        }
-
-        return processed;
-    }
-
     void processPosition(const PositionEstimate&);
     void processStatus(const ApStatusEstimate&);
     void processConnection(const AnchorConnectionMessage&);

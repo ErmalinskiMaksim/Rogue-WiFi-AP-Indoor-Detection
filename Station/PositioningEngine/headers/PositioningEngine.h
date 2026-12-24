@@ -1,50 +1,51 @@
 #ifndef POSITIONING_ENGINE_H
 #define POSITIONING_ENGINE_H
 
+#include "PositionEstimate.h"
 #include "Protocol.h"
 #include "RssiProcessor.h"
 #include "PositionHistory.h"
 
 #include <unordered_map>
 
-class PositioningEngine {
-    using AnchorID = uint32_t;
+using ApPositionQueueView = std::reference_wrapper<ApPositionQueue>;
 
+class PositioningEngine {
     struct AnchorConfig {
         Position pos{};
 
         double rssi_at_1m{-40.0};
         double path_loss_exponent{2.5};
 
-        AnchorID probe_id{};
+        AnchorId probe_id;
     };
 
     struct AnchorObservation {
-        int64_t timestamp_us{};
-        AnchorID  probe_id{};
+        WallTimestamp timestamp_utc{};
+        AnchorId  probe_id{};
         RssiType rssi{};
     };
 
     struct AccessPointObservation {
         Mac bssid{};
         std::vector<AnchorObservation> anchors;
-        int64_t timestamp_us{};
+        WallTimestamp timestamp_utc{};
     };
 
     struct AnchorState {
-        AnchorID probe_id;
+        AnchorId probe_id;
         RssiProcessor processor;
     };
 
-    using AnchorList = std::array<AnchorConfig, 3>;
+    using AnchorMap = std::unordered_map<AnchorId, AnchorConfig>;
 
     struct AccessPointState {
         Mac bssid;
 
-        std::array<AnchorState, 3> anchors;
+        std::unordered_map<AnchorId, RssiProcessor> anchors;
         PositionHistoryManager history;
 
-        AccessPointState(Mac, const AnchorList&, RssiFilterConfig, PositionHistoryManager::Config);
+        AccessPointState(Mac, PositionHistoryManager::Config);
     };
 
 public:
@@ -52,25 +53,35 @@ public:
         Sec window_duration{5};
         MSec update_interval{1000};
         size_t min_samples_per_anchor{3};
-        size_t anchor_count{3};
+        size_t min_anchors{3};
 
         RssiFilterConfig rssi;
         PositionHistoryManager::Config history;
     };
 
 public:
-    explicit PositioningEngine(Config, AnchorList);
+    explicit PositioningEngine(ApPositionQueueView);
 
-    void addMeasurement(AnchorID, const WifiAccessPoint&, Timestamp);
+    // Anchor operations 
+    bool addAnchor(AnchorConfig anchor);
+    bool removeAnchor(AnchorId id);
+    size_t anchorCount() const noexcept;
+    bool ready() const noexcept;
 
-    std::optional<PositionEstimate>
-    calculatePosition(const AccessPointState&, Timestamp);
+    // Measurement operations
+    void addMeasurement(AnchorId, const ApObservation&, WallTimestamp);
 
-    std::vector<PositionEstimate> updatePositions(Timestamp);
+    void updatePositions(WallTimestamp);
 
 private:
+
+    std::optional<PositionEstimate>
+    calculatePosition(const AccessPointState&, WallTimestamp);
+
+    ApPositionQueueView r_outputQueue;
+
     Config m_config;
-    AnchorList m_anchors;
+    AnchorMap m_anchors;
 
     std::unordered_map<Mac, AccessPointState, MacHash> m_accessPoints;
 };

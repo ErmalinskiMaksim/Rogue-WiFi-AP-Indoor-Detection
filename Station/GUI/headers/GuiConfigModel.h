@@ -5,7 +5,7 @@
 
 class GuiConfigModel {
     using AnchorConnectionStates  = 
-    std::unordered_map<Mac, AnchorConnectionState, MacHash>;
+    std::unordered_map<AnchorId, AnchorConnectionState>;
 public:
     struct Config {
         double spaceLength;
@@ -14,13 +14,13 @@ public:
     };
 
 public:
-    void setSpaceLength(double length);
-    void setSpaceWidth(double width);
-    void setImagePath(const QString& path);
+    void setSpaceLength(double);
+    void setSpaceWidth(double);
+    void setImagePath(const QString&);
 
-    bool addAnchor(const Mac& mac, const QPointF& position);
+    bool addAnchor(AnchorId, const QPointF&);
     void clearAnchors();
-    void updateAnchorConnection(const Mac&, AnchorConnectionState);
+    void updateAnchorConnection(AnchorId, AnchorConnectionState);
 
     bool isValid() const;
 

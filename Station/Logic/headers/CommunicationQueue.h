@@ -1,40 +1,44 @@
 #ifndef COMMUNICATION_QUEUE_H
 #define COMMUNICATION_QUEUE_H
 
-#include <condition_variable>
+#include "ConsumerWakeup.h"
 #include <deque>
-#include <mutex>
 #include <optional>
 
 template<typename Data, size_t Cap = 4096>
 class CommunicationQueue {
 public:
-    explicit CommunicationQueue()
-    : m_stopped{false}
+    explicit CommunicationQueue(ConsumerWakeup* wakeup = nullptr)
+    : p_wakeup(wakeup)
+    , m_stopped{false}
     {}
 
-    bool push(Data data) noexcept {
+    bool push(Data data) {
         {
             std::lock_guard lock(m_mutex);
 
-            if (m_queue.size() >= Cap)
+            if (m_stopped || m_queue.size() >= Cap)
                 return false;
 
             m_queue.push_back(std::move(data));
         }
 
         m_cv.notify_one();
+
+        if (p_wakeup)
+            p_wakeup->notify();
+
         return true;
     }
 
-    std::optional<Data> pop() noexcept {
+    std::optional<Data> waitPop(std::stop_token stop = {}) {
         std::unique_lock lock(m_mutex);
 
-        m_cv.wait(lock, [this] {
+        m_cv.wait(lock, stop, [this] {
             return !m_queue.empty() || m_stopped;
         });
 
-        if (m_queue.empty() || m_stopped)
+        if (stop.stop_requested() || m_queue.empty())
             return std::nullopt;
 
         auto result = std::move(m_queue.front());
@@ -61,6 +65,9 @@ public:
         }
 
         m_cv.notify_all();
+
+        if (p_wakeup)
+            p_wakeup->notify();
     }
 
     size_t size() const noexcept {
@@ -68,13 +75,36 @@ public:
         return m_queue.size();
     }
 
+    ConsumerWakeup* getWakeup() const noexcept {
+        return p_wakeup;
+    }
+
 private:
+    ConsumerWakeup* p_wakeup;
+    
     mutable std::mutex m_mutex;
-    std::condition_variable m_cv;
+    std::condition_variable_any m_cv;
 
     std::deque<Data> m_queue;
 
     bool m_stopped;
 };
+
+template <typename Queue, typename Handler>
+bool processQueue(Queue& queue, Handler&& handler, size_t limit) {
+    bool processed = false;
+
+    while (limit-- > 0) {
+        auto message = queue.tryPop();
+
+        if (!message)
+            break;
+
+        handler(*message);
+        processed = true;
+    }
+
+    return processed;
+}
 
 #endif // !COMMUNICATION_QUEUE_H

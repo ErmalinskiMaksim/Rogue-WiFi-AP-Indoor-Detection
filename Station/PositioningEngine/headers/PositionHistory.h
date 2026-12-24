@@ -19,10 +19,10 @@ public:
 public:
     explicit PositionHistoryManager(Config);
 
-    bool addPositionEstimate(PositionEstimate, Timestamp);
+    bool addPositionEstimate(PositionEstimate, WallTimestamp);
     const HistoryBuffer& getHistory() const noexcept;
 private:
-    void pruneOldHistory(Timestamp) noexcept;
+    void pruneOldHistory(WallTimestamp) noexcept;
 private:
     Config m_config;
     HistoryBuffer m_history;

@@ -8,7 +8,7 @@ struct PositionEstimate {
     Mac bssid{};
     Position pos{};
     double confidence{};
-    Timestamp timestamp;
+    WallTimestamp timestamp;
 };
 
 using ApPositionQueue = CommunicationQueue<PositionEstimate>;

@@ -6,7 +6,7 @@
 #include <deque>
 
 struct RssiSample {
-    Timestamp timestamp{};
+    WallTimestamp timestamp{};
     RssiType rssi{};
 };
 
@@ -31,8 +31,8 @@ class RssiProcessor {
 public:
     explicit RssiProcessor(RssiFilterConfig);
 
-    void pruneOldSamples(Timestamp);
-    void addSample(Timestamp, RssiType);
+    void pruneOldSamples(WallTimestamp);
+    void addSample(WallTimestamp, RssiType);
     void reset() noexcept;
 
     double calculateDistanceWeight(double, double, double) const;

@@ -7,7 +7,6 @@
 
 #include <QPointF>
 
-using GuiAnchorID = uint64_t;
 using GuiApID = uint64_t;
 
 struct GuiApPosition {
@@ -21,14 +20,13 @@ struct GuiApStatus {
 };
 
 struct GuiAnchorConnection {
-    Mac mac;
+    AnchorId id;
     AnchorConnectionState state;
 };
 
 struct GuiAnchor {
-    GuiAnchorID id;
+    AnchorId id;
     QPointF position;
-    Mac mac;
     AnchorConnectionState state;
     bool selected = false;
 };

@@ -12,31 +12,30 @@ void GuiConfigModel::setImagePath(const QString& path) {
     m_imagePath = path;
 }
 
-bool GuiConfigModel::addAnchor(const Mac& mac, const QPointF& position) {
+bool GuiConfigModel::addAnchor(AnchorId id, const QPointF& position) {
     if (m_anchors.size() >= REQUIRED_ANCHORS)
         return false;
 
-    // TODO: maybe replace with a MacSet
+    // TODO: it's horrible, do something about it? Add a set?
     const auto duplicate = std::find_if(
         m_anchors.begin(),
         m_anchors.end(),
-        [&mac](const GuiAnchor& anchor) {
-            return anchor.mac == mac;
+        [&id](const GuiAnchor& anchor) {
+            return anchor.id == id;
         }
     );
 
     if (duplicate != m_anchors.end())
         return false;
 
-    auto conn = m_connectionStates.find(mac);
+    auto conn = m_connectionStates.find(id);
     auto state = conn != m_connectionStates.end()
         ? conn->second
         : AnchorConnectionState::Disconnected;
 
     m_anchors.push_back({
-        .id = createIdFromMac<GuiAnchorID>(mac),
+        .id = id,
         .position = position,
-        .mac = mac,
         .state = state
     });
 
@@ -47,14 +46,14 @@ void GuiConfigModel::clearAnchors() {
     m_anchors.clear();
 }
 
-void GuiConfigModel::updateAnchorConnection(const Mac& mac, AnchorConnectionState state) {
-    m_connectionStates.insert_or_assign(mac, state);
+void GuiConfigModel::updateAnchorConnection(AnchorId id, AnchorConnectionState state) {
+    m_connectionStates.insert_or_assign(id, state);
 
     auto it = std::find_if(
         m_anchors.begin(),
         m_anchors.end(),
-        [&mac](const GuiAnchor& anchor) {
-            return anchor.mac == mac;
+        [&id](const GuiAnchor& anchor) {
+            return anchor.id == id;
         }
     );
 

@@ -4,9 +4,6 @@
 #include "GuiTypes.h"
 
 #include <QWidget>
-#include <QApplication>
-#include <QImage>
-#include <QString>
 
 class GuiMapWidget : public QWidget {
     Q_OBJECT

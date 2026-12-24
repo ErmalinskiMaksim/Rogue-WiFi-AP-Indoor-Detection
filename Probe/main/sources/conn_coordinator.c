@@ -29,7 +29,7 @@
 #define MAX_TLS_RX_PACKETS_PER_ITERATION    4
 #define MAX_TLS_TX_PACKETS_PER_ITERATION    12
 #define TLS_MAX_RX_BUFFER_SIZE              128
-#define TLS_RX_BUFFER_SIZE      (2 * (APP_FRAME_HEADER_SIZE + TLS_MAX_RX_BUFFER_SIZE))
+#define TLS_RX_BUFFER_SIZE      (2 * (APPLICATION_FRAME_HEADER_SIZE + TLS_MAX_RX_BUFFER_SIZE))
 
 /* Reconnect manager settings */
 #define MAX_WIFI_RECONNECT_BACKOFF_MS   32000
@@ -816,14 +816,14 @@ static esp_err_t process_rx_bytes(const uint8_t *data, size_t len)
     memcpy(s->data + s->used, data, len);
     s->used += len;
 
-    while (s->used >= APP_FRAME_HEADER_SIZE) {
+    while (s->used >= APPLICATION_FRAME_HEADER_SIZE) {
         uint32_t frame_len = decode_frame_length(s->data);
 
-        if (frame_len == 0 || frame_len > APP_MAX_FRAME_SIZE) {
+        if (frame_len == 0 || frame_len > APPLICATION_MAX_FRAME_SIZE) {
             return ESP_ERR_INVALID_SIZE;
         }
 
-        size_t total = APP_FRAME_HEADER_SIZE + (size_t)frame_len;
+        size_t total = APPLICATION_FRAME_HEADER_SIZE + (size_t)frame_len;
 
         if (s->used < total) {
             break;  
@@ -831,7 +831,7 @@ static esp_err_t process_rx_bytes(const uint8_t *data, size_t len)
 
         raw_network_data_t packet;
         packet.len = (int)frame_len;
-        memcpy(packet.data, s->data + APP_FRAME_HEADER_SIZE,
+        memcpy(packet.data, s->data + APPLICATION_FRAME_HEADER_SIZE,
                frame_len);
 
         esp_err_t err = application_process_rx_packets(&packet);

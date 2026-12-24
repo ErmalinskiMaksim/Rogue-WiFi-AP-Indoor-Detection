@@ -1,9 +1,10 @@
 #include "Session.h"
 #include <iostream>
 
-Session::Session(tcp::socket socket, ssl::context& tls_context, PacketHandler handler)
+Session::Session(tcp::socket socket, ssl::context& tls_context, PacketHandler pHandler, CloseHandler cHandler)
     : m_stream(std::move(socket), tls_context)
-    , m_onPacket(std::move(handler))
+    , m_onPacket(std::move(pHandler))
+    , m_onClose(std::move(cHandler))
 {
 }
 
@@ -181,10 +182,15 @@ void Session::closeImpl() noexcept {
 
     Error ignored;
 
+    m_stream.lowest_layer().cancel(ignored);
     m_stream.lowest_layer().shutdown(tcp::socket::shutdown_both, ignored);
-
     m_stream.lowest_layer().close(ignored);
 
-    m_writeQueue.clear();
+    // m_writeQueue.clear();
     m_queuedBytes = 0;
+
+    if (m_onClose) {
+        auto handler = std::move(m_onClose);
+        handler(shared_from_this());
+    }
 }

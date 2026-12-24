@@ -1,40 +1,21 @@
 #include "AnalyzerManager.h"
 
-void AnalyzerManager::registerAnalyzer(
-    std::unique_ptr<IAPAnalyzer> analyzer)
-{
-    if (!analyzer)
-        throw std::invalid_argument("Null analyzer");
+AnalyzerFindings  AnalyzerManager::analyze(StatisticsSnapshotPtr stats, const MeasurementEnvelope& raw) {
+    for (auto& analyzer : m_analyzers) {
+        analyzer.analyzer->process(stats, raw);
+    }
 
-    const auto type = analyzer->type();
-
-    const auto duplicate = std::find_if(
-        m_analyzers.begin(),
-        m_analyzers.end(),
-        [type](const auto& existing) {
-            return existing->type() == type;
-        }
-    );
-
-    if (duplicate != m_analyzers.end())
-        throw std::invalid_argument("Duplicate analyzer");
-
-    m_analyzers.push_back(std::move(analyzer));
+    return createFinding();
 }
 
-std::vector<AnalyzerFinding> AnalyzerManager::analyze(
-    const APAnalysisContext& context) const
-{
-    std::vector<AnalyzerFinding> findings;
+AnalyzerFindings AnalyzerManager::createFinding() {
+    AnalyzerFindings findings{};
 
-    for (const auto& analyzer : m_analyzers) {
-        auto results = analyzer->analyze(context);
+    findings.generation = ++m_generation;
+    findings.created_at = SystemClock::now();
 
-        findings.insert(
-            findings.end(),
-            std::make_move_iterator(results.begin()),
-            std::make_move_iterator(results.end())
-        );
+    for (auto& entry : m_analyzers) {
+        entry.capture(*entry.analyzer, findings);
     }
 
     return findings;

@@ -8,8 +8,6 @@
 #include <functional>
 #include <memory>
 
-#include "ApplicationSession.h"
-
 namespace asio = boost::asio;
 namespace ssl = asio::ssl;
 using tcp = asio::ip::tcp;
@@ -33,16 +31,19 @@ enum class HandlerResult
     ProcessingError
 };
 
+class Session;
+using SessionPtr = std::shared_ptr<Session>;
+
 class Session : public std::enable_shared_from_this<Session>
 {
 public:
     using Packet = std::vector<uint8_t>;
     using Header = std::array<uint8_t, HEADER_SIZE>;
 
-    using PacketHandler = std::function<HandlerResult(
-        std::shared_ptr<Session>, Packet)>;
+    using PacketHandler = std::function<HandlerResult(SessionPtr, Packet)>;
+    using CloseHandler = std::function<void(SessionPtr)>;
 
-    Session(tcp::socket socket, ssl::context& tls_context, PacketHandler handler);
+    Session(tcp::socket, ssl::context&, PacketHandler, CloseHandler);
 
     void start() noexcept;
 
@@ -68,6 +69,7 @@ private:
     ssl::stream<tcp::socket> m_stream;
 
     PacketHandler m_onPacket;
+    CloseHandler m_onClose;
 
     Header m_header{};
 

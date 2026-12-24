@@ -9,12 +9,12 @@ class QTextBrowser;
 class QLineEdit;
 class QPushButton;
 
-class ConfigurationStateWidget : public QWidget {
+class GuiConfigStateWidget : public QWidget {
     Q_OBJECT
 
 public:
-    explicit ConfigurationStateWidget(GuiConfigModel&, QWidget* parent = nullptr);
-    virtual ~ConfigurationStateWidget() = default;
+    explicit GuiConfigStateWidget(GuiConfigModel&, QWidget* parent = nullptr);
+    virtual ~GuiConfigStateWidget() = default;
 
 signals:
     void configurationCompleted(const GuiConfigModel::Config&);
@@ -39,12 +39,12 @@ private:
     GuiConfigModel* p_model;
 };
 
-class SteadyStateWidget : public QWidget {
+class GuiSteadyStateWidget : public QWidget {
     Q_OBJECT
 
 public:
-    explicit SteadyStateWidget(const GuiModel&, const GuiConfigModel&, QWidget* parent = nullptr);
-    virtual ~SteadyStateWidget() = default;
+    explicit GuiSteadyStateWidget(const GuiModel&, const GuiConfigModel&, QWidget* parent = nullptr);
+    virtual ~GuiSteadyStateWidget() = default;
 
     void initialize(const GuiConfigModel::Config&);
     void refresh();

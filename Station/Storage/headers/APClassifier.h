@@ -41,17 +41,6 @@
 //     RogueAssessment assessment;
 // };
 
-struct ApMetadata {
-    Mac bssid{};
-    std::string ssid;
-
-    uint8_t primary_channel{};
-    int8_t secondary_channel{};
-    uint8_t authmode{};
-
-    Timestamp last_seen;
-};
-
 struct DetectionEvidence {
     std::string detector;
     double score{};       // 0-100
